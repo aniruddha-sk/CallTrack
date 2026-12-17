@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% set is_login = mode == "login" %}
+{% block title %}{{ "Sign in" if is_login else "Create account" }} · CallTrack{% endblock %}
+{% block body_class %}page-auth{% endblock %}
+{% block body %}
+<main class="auth">
+  <section class="auth-story reveal" aria-hidden="true">
+    <div class="brand brand-lg">
+      <img src="{{ url_for('static', filename='icons/icon-128.png') }}" alt="" width="44" height="44">
+      <span>CallTrack</span>
+    </div>
+    <h1 class="auth-headline">Every number.<br><span class="grad-text">Every follow-up.</span></h1>
+    <p class="auth-lede">Paste your list, copy numbers in one tap, log each call review and close the loop — all in one calm, focused workspace.</p>
+
+    <div class="preview glass" >
+      <div class="preview-row">
+        <span class="mono muted">CT-7K3M9QX2</span><span class="num">70585 42189</span>
+        <span class="badge badge-done"><i></i>DONE</span>
+      </div>
+      <div class="preview-row">
+        <span class="mono muted">CT-Q8D2HV4N</span><span class="num">72047 46347</span>
+        <span class="preview-note">“Interested. Will confirm.”</span>
+      </div>
+      <div class="preview-row">
+        <span class="mono muted">CT-3JX9TR7B</span><span class="num">70586 30944</span>
+        <span class="badge badge-final"><i></i>FINAL DONE</span>
+      </div>
+    </div>
+
+    <ul class="auth-points">
+      <li><svg class="i"><use href="#i-copy"/></svg>Copy a number and it's marked as messaged</li>
+      <li><svg class="i"><use href="#i-phone-call"/></svg>Three call reviews with exact dates</li>
+      <li><svg class="i"><use href="#i-lock"/></svg>Private to your account</li>
+    </ul>
+  </section>
+
+  <section class="auth-card glass glass-edge reveal" style="--i:1">
+    <div class="brand auth-card-brand">
+      <img src="{{ url_for('static', filename='icons/icon-64.png') }}" alt="" width="36" height="36">
+      <span>CallTrack</span>
+    </div>
+    <h2>{{ "Welcome back" if is_login else "Create your account" }}</h2>
+    <p class="muted auth-sub">{{ "Sign in to continue to your contacts." if is_login else "Start tracking your calls in under a minute." }}</p>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for cat, msg in messages %}
+      <div class="alert alert-{{ cat }}" role="alert"><svg class="i"><use href="#i-alert"/></svg><span>{{ msg }}</span></div>
+      {% endfor %}
+    {% endwith %}
+
+    <form method="post" class="auth-form" id="authForm" novalidate data-mode="{{ mode }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="field-label" for="username">Username</label>
+      <div class="input-wrap">
+        <svg class="i"><use href="#i-user"/></svg>
+        <input class="input" id="username" name="username" value="{{ username }}" autocomplete="username"
+               autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32"
+               pattern="[A-Za-z0-9_.]{3,32}" placeholder="{{ 'your.username' }}" autofocus>
+      </div>
+      {% if not is_login %}<p class="hint">3–32 characters · letters, numbers, dot or underscore</p>{% endif %}
+
+      <label class="field-label" for="password">Password</label>
+      <div class="input-wrap">
+        <svg class="i"><use href="#i-lock"/></svg>
+        <input class="input" id="password" name="password" type="password" required
+               minlength="{{ 1 if is_login else 8 }}" maxlength="128"
+               autocomplete="{{ 'current-password' if is_login else 'new-password' }}" placeholder="••••••••">
+        <button class="input-action" type="button" data-toggle-pw aria-label="Show password">
+          <svg class="i"><use href="#i-eye"/></svg>
+        </button>
+      </div>
+
+      {% if not is_login %}
+      <div class="strength" id="strength" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <label class="field-label" for="confirm">Confirm password</label>
+      <div class="input-wrap">
+        <svg class="i"><use href="#i-lock"/></svg>
+        <input class="input" id="confirm" name="confirm" type="password" required minlength="8" maxlength="128"
+               autocomplete="new-password" placeholder="••••••••">
+      </div>
+      {% endif %}
+
+      <p class="form-error" id="formError" role="alert" hidden></p>
+
+      <button class="btn btn-primary btn-lg btn-block" type="submit">
+        <span>{{ "Sign in" if is_login else "Create account" }}</span>
+        <svg class="i"><use href="#i-chev-right"/></svg>
+      </button>
+    </form>
+
+    <p class="auth-switch">
+      {% if is_login %}New to CallTrack? <a href="{{ url_for('auth.register') }}">Create an account</a>
+      {% else %}Already have an account? <a href="{{ url_for('auth.login') }}">Sign in</a>{% endif %}
+    </p>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/auth.js') }}?v={{ asset_v }}" defer></script>
+{% endblock %}

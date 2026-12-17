@@ -1,0 +1,295 @@
+{% extends "base.html" %}
+{% block title %}CallTrack{% endblock %}
+{% block body_class %}page-app{% endblock %}
+{% block body %}
+<header class="topbar glass" id="topbar">
+  <a class="brand" href="/" aria-label="CallTrack home">
+    <img src="{{ url_for('static', filename='icons/icon-64.png') }}" alt="" width="34" height="34">
+    <span class="brand-text">
+      <span class="brand-name">CallTrack</span>
+      <span class="brand-date" id="todayLabel"></span>
+    </span>
+  </a>
+
+  <label class="search" for="searchInput">
+    <svg class="i"><use href="#i-search"/></svg>
+    <input id="searchInput" type="search" placeholder="Search mobile number or unique ID" autocomplete="off"
+           inputmode="search" spellcheck="false" aria-label="Search contacts">
+    <kbd class="search-kbd">/</kbd>
+  </label>
+
+  <div class="topbar-actions">
+    <button class="btn btn-sm btn-glass install-trigger" id="headerInstall" type="button" hidden>
+      <svg class="i"><use href="#i-download"/></svg><span>Install app</span>
+    </button>
+    <div class="menu" id="userMenu">
+      <button class="avatar-btn" type="button" aria-haspopup="menu" aria-expanded="false" id="userMenuBtn">
+        <span class="avatar">{{ user.username[:1]|upper }}</span>
+        <span class="avatar-name">{{ user.username }}</span>
+        <svg class="i i-sm"><use href="#i-chev-down"/></svg>
+      </button>
+      <div class="menu-pop glass" role="menu" hidden>
+        <div class="menu-head">
+          <span class="avatar avatar-lg">{{ user.username[:1]|upper }}</span>
+          <div><strong>{{ user.username }}</strong><span class="muted">Signed in</span></div>
+        </div>
+        <button class="menu-item install-trigger" type="button" role="menuitem" data-install hidden>
+          <svg class="i"><use href="#i-download"/></svg>Install CallTrack
+        </button>
+        <form method="post" action="{{ url_for('auth.logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="menu-item" type="submit" role="menuitem"><svg class="i"><use href="#i-logout"/></svg>Sign out</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="shell">
+  <section class="greeting reveal">
+    <div>
+      <h1><span id="greetWord">Hello</span>, {{ user.username }}</h1>
+      <p class="muted" id="greetSub">Loading your workspace…</p>
+    </div>
+  </section>
+
+  <!-- Statistics -->
+  <section class="stats" id="stats" aria-label="Statistics">
+    {% set cards = [
+      ("total",    "Total Contacts",    "i-users",      "violet", "all"),
+      ("messaged", "Messages Done",     "i-send",       "green",  "msg:done"),
+      ("pending",  "Messages Pending",  "i-hourglass",  "amber",  "msg:undone"),
+      ("call1",    "First Call",        "i-phone-call", "lav1",   "stage:done1"),
+      ("call2",    "Second Call",       "i-phone-call", "lav2",   "stage:done2"),
+      ("call3",    "Third Call",        "i-phone-call", "lav3",   "stage:done3"),
+      ("final",    "Final Done",        "i-flag",       "final",  "final:done"),
+    ] %}
+    {% for key, label, icon, tone, filt in cards %}
+    <button class="stat glass reveal tone-{{ tone }}" type="button" data-stat="{{ key }}" data-filter="{{ filt }}"
+            style="--i:{{ loop.index }}" aria-label="{{ label }}: filter table">
+      <span class="stat-top">
+        <span class="stat-icon"><svg class="i"><use href="#{{ icon }}"/></svg>{% if key in ("call1","call2","call3") %}<b>{{ key[-1] }}</b>{% endif %}</span>
+        <span class="stat-label">{{ label }}{% if key in ("call1","call2","call3") %}<span class="stat-label-x"> completed</span>{% endif %}</span>
+      </span>
+      <span class="stat-value" data-value>–</span>
+      <span class="stat-bar"><i data-bar></i></span>
+    </button>
+    {% endfor %}
+  </section>
+
+  <!-- Contacts -->
+  <section class="panel glass glass-edge reveal" style="--i:8" aria-labelledby="contactsTitle">
+    <div class="toolbar">
+      <div class="toolbar-title">
+        <h2 id="contactsTitle">Contacts</h2>
+        <span class="chip" id="countChip">0</span>
+      </div>
+      <div class="toolbar-actions">
+        <button class="btn btn-glass btn-sm" id="filterToggle" type="button" aria-expanded="false" aria-controls="filters">
+          <svg class="i"><use href="#i-filter"/></svg><span>Filters</span><span class="count-dot" id="filterCount" hidden>0</span>
+        </button>
+        <label class="select-wrap select-sm" title="Order">
+          <select id="sortSelect" aria-label="Order">
+            <option value="custom">Custom order</option>
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+          </select>
+        </label>
+        <button class="btn btn-glass btn-sm" id="shuffleBtn" type="button" title="Shuffle the order of all contacts">
+          <svg class="i"><use href="#i-shuffle"/></svg><span>Shuffle</span>
+        </button>
+        <button class="btn btn-primary btn-sm" id="addBtn" type="button">
+          <svg class="i"><use href="#i-plus"/></svg><span>Add<span class="hide-sm"> numbers</span></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="filters" id="filters" data-open="false">
+      <div class="filters-inner">
+        <div class="filters-grid">
+          <label class="f"><span>Message status</span>
+            <span class="select-wrap"><select data-f="msg">
+              <option value="">All</option><option value="done">Done</option><option value="undone">Undone</option>
+            </select></span></label>
+          <label class="f"><span>Final status</span>
+            <span class="select-wrap"><select data-f="final">
+              <option value="">All</option><option value="done">Final done</option><option value="pending">Pending</option>
+            </select></span></label>
+          <label class="f"><span>Stage</span>
+            <span class="select-wrap"><select data-f="stage">
+              <option value="">All stages</option>
+              <option value="message">Needs message</option>
+              <option value="followup">Pending follow-ups</option>
+              <option value="call1">Needs 1st call</option>
+              <option value="call2">Needs 2nd call</option>
+              <option value="call3">Needs 3rd call</option>
+              <option value="final">Awaiting final</option>
+              <option value="done1">1st call completed</option>
+              <option value="done2">2nd call completed</option>
+              <option value="done3">3rd call completed</option>
+            </select></span></label>
+          <label class="f"><span>Date applies to</span>
+            <span class="select-wrap"><select data-f="field">
+              <option value="any">Any activity</option>
+              <option value="created">Number added</option>
+              <option value="message">Message done</option>
+              <option value="call1">1st call date</option>
+              <option value="call2">2nd call date</option>
+              <option value="call3">3rd call date</option>
+              <option value="final">Final done</option>
+            </select></span></label>
+          <label class="f"><span>Date / from</span><input class="input input-sm" type="date" data-f="from"></label>
+          <label class="f"><span>To <em>(optional)</em></span><input class="input input-sm" type="date" data-f="to"></label>
+        </div>
+        <div class="filters-foot">
+          <div class="quick">
+            <button type="button" class="pill" data-quick="today">Today</button>
+            <button type="button" class="pill" data-quick="yesterday">Yesterday</button>
+            <button type="button" class="pill" data-quick="7d">Last 7 days</button>
+            <button type="button" class="pill" data-quick="30d">Last 30 days</button>
+          </div>
+          <button type="button" class="link-btn" id="clearFilters"><svg class="i i-sm"><use href="#i-x"/></svg>Clear filters</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="summary" id="summary" hidden></div>
+
+    <div class="table-wrap" id="tableWrap" tabindex="0" aria-label="Contacts table">
+      <table class="table" id="table">
+        <thead>
+          <tr>
+            <th class="c-sn">Se. No.</th>
+            <th class="c-uid">Unique ID</th>
+            <th class="c-mobile">Mobile Number</th>
+            <th class="c-status">Message Status</th>
+            <th class="c-review">First Call Review</th>
+            <th class="c-date">First Call Date</th>
+            <th class="c-review">Second Call Review</th>
+            <th class="c-date">Second Call Date</th>
+            <th class="c-review">Third Call Review</th>
+            <th class="c-date">Third Call Date</th>
+            <th class="c-status">Final Status</th>
+            <th class="c-actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty" hidden></div>
+    </div>
+
+    <footer class="pager" id="pager">
+      <span class="pager-info" id="pagerInfo"></span>
+      <div class="pager-controls">
+        <label class="select-wrap select-sm" title="Rows per page">
+          <select id="perPage" aria-label="Rows per page">
+            <option value="25">25 / page</option><option value="50" selected>50 / page</option>
+            <option value="100">100 / page</option><option value="200">200 / page</option>
+          </select>
+        </label>
+        <div class="pages" id="pages"></div>
+      </div>
+    </footer>
+  </section>
+</main>
+
+<!-- Add numbers -->
+<dialog class="modal" id="addModal" aria-labelledby="addTitle">
+  <form class="modal-card glass glass-edge" method="dialog" id="addForm">
+    <header class="modal-head">
+      <span class="modal-icon"><svg class="i"><use href="#i-plus"/></svg></span>
+      <div><h3 id="addTitle">Add numbers</h3><p class="muted">Paste one or many Indian mobile numbers.</p></div>
+      <button class="btn-icon" type="button" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <textarea class="input textarea mono" id="addText" rows="8" spellcheck="false"
+                placeholder="7058542189&#10;7058543502, 7058630944; +91 72047 46347"></textarea>
+      <p class="hint">Separate with new lines, commas or semicolons. +91 and 0 prefixes are removed automatically.</p>
+      <div class="parse" id="parseStats" aria-live="polite">
+        <span class="pchip pchip-ok"><b data-k="new">0</b> new</span>
+        <span class="pchip"><b data-k="already_saved">0</b> already saved</span>
+        <span class="pchip"><b data-k="duplicates_in_paste">0</b> repeated</span>
+        <span class="pchip pchip-bad"><b data-k="invalid">0</b> invalid</span>
+      </div>
+      <p class="invalid-list" id="invalidList" hidden></p>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn btn-glass" type="button" data-close>Cancel</button>
+      <button class="btn btn-primary" type="submit" id="addSubmit" disabled>Add numbers</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- Call review -->
+<dialog class="modal" id="reviewModal" aria-labelledby="reviewTitle">
+  <form class="modal-card glass glass-edge" method="dialog" id="reviewForm">
+    <header class="modal-head">
+      <span class="modal-icon"><svg class="i"><use href="#i-phone-call"/></svg></span>
+      <div><h3 id="reviewTitle">Call review</h3><p class="muted" id="reviewMeta"></p></div>
+      <button class="btn-icon" type="button" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <div class="segmented" role="tablist" id="reviewTabs">
+        <button type="button" role="tab" data-call="1">1st call<i></i></button>
+        <button type="button" role="tab" data-call="2">2nd call<i></i></button>
+        <button type="button" role="tab" data-call="3">3rd call<i></i></button>
+        <span class="seg-thumb"></span>
+      </div>
+      <label class="field-label" for="reviewText">Review</label>
+      <textarea class="input textarea" id="reviewText" rows="3" maxlength="1000" placeholder="What happened on this call?"></textarea>
+      <div class="quick quick-notes" id="quickNotes">
+        <button type="button" class="pill">Will contact later.</button>
+        <button type="button" class="pill">Interested. Will confirm.</button>
+        <button type="button" class="pill">Agreed. Ready for meeting.</button>
+        <button type="button" class="pill">Not reachable.</button>
+        <button type="button" class="pill">Not interested.</button>
+      </div>
+      <label class="field-label" for="reviewAt">Call date &amp; time</label>
+      <div class="row-inline">
+        <input class="input" id="reviewAt" type="datetime-local" step="60">
+        <button class="btn btn-glass" type="button" id="reviewNow">Now</button>
+      </div>
+      <details class="history-mini" id="reviewHistory">
+        <summary>Earlier notes for this call</summary>
+        <ol class="timeline"></ol>
+      </details>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn btn-ghost btn-danger-text" type="button" id="reviewClear">Clear review</button>
+      <span class="spacer"></span>
+      <button class="btn btn-glass" type="button" data-close>Cancel</button>
+      <button class="btn btn-primary" type="submit" id="reviewSave">Save review</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- History -->
+<dialog class="modal" id="historyModal" aria-labelledby="historyTitle">
+  <div class="modal-card glass glass-edge">
+    <header class="modal-head">
+      <span class="modal-icon"><svg class="i"><use href="#i-history"/></svg></span>
+      <div><h3 id="historyTitle">Activity</h3><p class="muted" id="historyMeta"></p></div>
+      <button class="btn-icon" type="button" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body"><ol class="timeline" id="historyList"></ol></div>
+  </div>
+</dialog>
+
+<!-- Confirm -->
+<dialog class="modal modal-sm" id="confirmModal" aria-labelledby="confirmTitle">
+  <form class="modal-card glass glass-edge" method="dialog">
+    <div class="confirm-body">
+      <span class="modal-icon modal-icon-danger"><svg class="i"><use href="#i-alert"/></svg></span>
+      <h3 id="confirmTitle"></h3>
+      <p class="muted" id="confirmText"></p>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn btn-glass" type="button" data-close value="cancel">Cancel</button>
+      <button class="btn btn-danger" type="submit" value="ok" id="confirmOk">Confirm</button>
+    </footer>
+  </form>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/app.js') }}?v={{ asset_v }}" defer></script>
+{% endblock %}

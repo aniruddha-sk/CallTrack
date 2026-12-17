@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}CallTrack{% endblock %}</title>
+  <meta name="description" content="CallTrack – track messages, call reviews and final confirmations for every number.">
+  <meta name="theme-color" content="#100B26">
+  <meta name="color-scheme" content="dark">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CallTrack">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icons/icon-32.png') }}">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v={{ asset_v }}">
+  <script src="{{ url_for('static', filename='js/core.js') }}?v={{ asset_v }}"></script>
+  {% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  <div class="ambient" aria-hidden="true">
+    <span class="orb orb-a"></span><span class="orb orb-b"></span><span class="orb orb-c"></span>
+    <span class="grain"></span>
+  </div>
+
+  {% include "_icons.html" %}
+
+  {% block body %}{% endblock %}
+
+  <!-- Toasts -->
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+  <!-- Install prompt -->
+  <aside class="install-card glass" id="installCard" hidden aria-labelledby="installTitle">
+    <img src="{{ url_for('static', filename='icons/icon-128.png') }}" alt="" width="46" height="46" class="install-icon">
+    <div class="install-copy">
+      <strong id="installTitle">Install CallTrack</strong>
+      <span class="install-sub" data-default>One tap from your home screen. Works like a native app.</span>
+      <span class="install-sub" data-ios hidden>Tap <svg class="i i-inline"><use href="#i-share"/></svg> <b>Share</b>, then <b>Add to Home Screen</b>.</span>
+    </div>
+    <button class="btn btn-primary btn-sm" id="installBtn" type="button">Install</button>
+    <button class="btn-icon btn-icon-sm" id="installDismiss" type="button" aria-label="Dismiss install prompt">
+      <svg class="i"><use href="#i-x"/></svg>
+    </button>
+  </aside>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+    <template id="flashData">{% for cat, msg in messages %}<i data-kind="{{ cat }}">{{ msg }}</i>{% endfor %}</template>
+    {% endif %}
+  {% endwith %}
+  {% block scripts %}{% endblock %}
+</body>
+</html>
