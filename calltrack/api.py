@@ -5,24 +5,35 @@ from flask import Blueprint, jsonify, request
 
 from . import db
 from .auth import current_user, login_required
-from .numbers import MAX_ENTRIES, parse_numbers
+from .numbers import MAX_ENTRIES, VALID_RE, parse_numbers
 from .util import day_range, dt_out, now_str, parse_client_dt, parse_day
 
 bp = Blueprint("api", __name__, url_prefix="/api")
 
-COLUMNS = ("id, uid, mobile, message_done, message_at, call1_review, call1_at, "
-           "call2_review, call2_at, call3_review, call3_at, final_done, final_at, created_at")
+COLUMNS = ("id, uid, contact_no, mobile, message_done, message_at, call1_review, call1_at, "
+           "call2_review, call2_at, call3_review, call3_at, final_done, final_at, "
+           "rejected, rejected_at, created_at")
 DATE_FIELDS = {
     "created": "created_at", "message": "message_at", "call1": "call1_at",
     "call2": "call2_at", "call3": "call3_at", "final": "final_at",
+    "rejected": "rejected_at",
 }
+# `rejected` overrides the final status while it is set; the fields underneath are kept,
+# so undoing a rejection restores exactly what was there before.
+FINAL_FILTERS = {
+    "done":     "final_done = 1 AND rejected = 0",
+    "pending":  "final_done = 0 AND rejected = 0",
+    "rejected": "rejected = 1",
+    "active":   "rejected = 0",
+}
+# "Needs ..." stages are open work, so rejected contacts are left out of them.
 STAGES = {
-    "message":  "message_done = 0",
-    "followup": "message_done = 1 AND final_done = 0",
-    "call1":    "message_done = 1 AND call1_at IS NULL AND final_done = 0",
-    "call2":    "call1_at IS NOT NULL AND call2_at IS NULL AND final_done = 0",
-    "call3":    "call2_at IS NOT NULL AND call3_at IS NULL AND final_done = 0",
-    "final":    "call3_at IS NOT NULL AND final_done = 0",
+    "message":  "message_done = 0 AND rejected = 0",
+    "followup": "message_done = 1 AND final_done = 0 AND rejected = 0",
+    "call1":    "message_done = 1 AND call1_at IS NULL AND final_done = 0 AND rejected = 0",
+    "call2":    "call1_at IS NOT NULL AND call2_at IS NULL AND final_done = 0 AND rejected = 0",
+    "call3":    "call2_at IS NOT NULL AND call3_at IS NULL AND final_done = 0 AND rejected = 0",
+    "final":    "call3_at IS NOT NULL AND final_done = 0 AND rejected = 0",
     "done1":    "call1_at IS NOT NULL",
     "done2":    "call2_at IS NOT NULL",
     "done3":    "call3_at IS NOT NULL",
@@ -45,9 +56,12 @@ def _body():
 
 def _serialize(r):
     out = {k: r[k] for k in ("id", "uid", "mobile")}
+    # The short public ID. `uid` is the older internal key and stays as it was.
+    out["code"] = "CT%03d" % r["contact_no"] if r["contact_no"] else r["uid"]
     out["message_done"] = bool(r["message_done"])
     out["final_done"] = bool(r["final_done"])
-    for k in ("message_at", "call1_at", "call2_at", "call3_at", "final_at", "created_at"):
+    out["rejected"] = bool(r["rejected"])
+    for k in ("message_at", "call1_at", "call2_at", "call3_at", "final_at", "rejected_at", "created_at"):
         out[k] = dt_out(r[k])
     for k in ("call1_review", "call2_review", "call3_review"):
         out[k] = r[k]
@@ -56,12 +70,15 @@ def _serialize(r):
 
 def _stats(user_id):
     s = db.query(
-        """SELECT COUNT(*) AS total,
+        f"""SELECT COUNT(*) AS total,
                   COALESCE(SUM(message_done), 0) AS messaged,
                   COALESCE(SUM(CASE WHEN call1_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS call1,
                   COALESCE(SUM(CASE WHEN call2_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS call2,
                   COALESCE(SUM(CASE WHEN call3_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS call3,
-                  COALESCE(SUM(final_done), 0) AS final
+                  COALESCE(SUM(CASE WHEN {FINAL_FILTERS["done"]} THEN 1 ELSE 0 END), 0) AS final,
+                  COALESCE(SUM(rejected), 0) AS rejected,
+                  COALESCE(SUM(CASE WHEN {STAGES["message"]} THEN 1 ELSE 0 END), 0) AS to_message,
+                  COALESCE(SUM(CASE WHEN {STAGES["followup"]} THEN 1 ELSE 0 END), 0) AS followups
            FROM contacts WHERE user_id = %s""", (user_id,), one=True)
     s = {k: int(v or 0) for k, v in s.items()}
     s["pending"] = s["total"] - s["messaged"]
@@ -98,21 +115,26 @@ def list_contacts():
 
     q = (a.get("q") or "").strip()[:40]
     if q:
+        code = re.fullmatch(r"CT\s*(\d*)", q.upper())
         digits = re.sub(r"\D", "", q)
-        like_uid = "%" + q.upper().replace("%", "").replace("_", "") + "%"
-        if digits and len(digits) >= 2:
-            where.append("(mobile LIKE %s OR uid LIKE %s)")
-            params += ["%" + digits + "%", like_uid]
-        else:
+        if code:                                        # "CT012" or "ct12": the contact ID
+            if code[1].strip("0"):                      # (just "CT" or "CT0" is still being typed)
+                where.append("contact_no = %s")
+                params.append(int(code[1][-9:]))
+        elif q.upper().startswith("CT-"):               # the long IDs used before CT001
             where.append("uid LIKE %s")
-            params.append(like_uid)
+            params.append(q.upper().replace("%", "").replace("_", "") + "%")
+        elif digits and not re.search(r"[A-Za-z]", q):  # part of a mobile number, or an ID number
+            where.append("(mobile LIKE %s OR contact_no = %s)")
+            params += ["%" + digits + "%", int(digits[-9:]) if len(digits) < 10 else 0]
+        else:
+            where.append("1 = 0")
 
     if a.get("msg") in ("done", "undone"):
         where.append("message_done = %s")
         params.append(1 if a["msg"] == "done" else 0)
-    if a.get("final") in ("done", "pending"):
-        where.append("final_done = %s")
-        params.append(1 if a["final"] == "done" else 0)
+    if a.get("final") in FINAL_FILTERS:
+        where.append(FINAL_FILTERS[a["final"]])
     if a.get("stage") in STAGES:
         where.append(STAGES[a["stage"]])
 
@@ -192,35 +214,42 @@ def bulk_add():
         return jsonify(result | {"added": 0, "stats": _stats(uid)})
 
     now = now_str()
-    with db.transaction():
+    sql = ("INSERT INTO contacts (user_id, uid, contact_no, mobile, sort_order, created_at, updated_at) "
+           "VALUES (%s, %s, %s, %s, %s, %s, %s)")
+    lock = " FOR UPDATE" if db.engine() == "mysql" else ""
+
+    def reserve():
+        """Lock the user's ID counter. Returns (last number used, first sort position)."""
+        last = db.query("SELECT contact_seq AS n FROM users WHERE id = %s" + lock, (uid,), one=True)["n"]
         # New numbers go to the top of the custom order, keeping their pasted order.
         top = db.query("SELECT COALESCE(MIN(sort_order), 1) AS m FROM contacts WHERE user_id = %s",
                        (uid,), one=True)["m"]
-        base = int(top) - len(fresh)
-        rows = [(uid, _uid(), n, base + i, now, now) for i, n in enumerate(fresh)]
-        sql = ("INSERT INTO contacts (user_id, uid, mobile, sort_order, created_at, updated_at) "
-               "VALUES (%s, %s, %s, %s, %s, %s)")
+        return int(last), int(top) - len(fresh)
+
+    with db.transaction():
+        last, base = reserve()
         try:
-            db.executemany(sql, rows)
-            added = len(rows)
-        except Exception as exc:          # a race or an (astronomically rare) uid collision
+            db.executemany(sql, [(uid, _uid(), last + i + 1, n, base + i, now, now) for i, n in enumerate(fresh)])
+            added = len(fresh)
+        except Exception as exc:          # same number added in another tab, or a (very rare) uid clash
             if not db.is_integrity_error(exc):
                 raise
             db.get_conn().rollback()
+            last, base = reserve()
             added = 0
-            for r in rows:
+            for i, n in enumerate(fresh):
                 for _attempt in range(3):
                     try:
-                        db.execute(sql, r)
+                        db.execute(sql, (uid, _uid(), last + added + 1, n, base + i, now, now))
                         added += 1
                         break
                     except Exception as e2:
                         if not db.is_integrity_error(e2):
                             raise
-                        r = (r[0], _uid()) + r[2:]
                         if db.query("SELECT 1 AS x FROM contacts WHERE user_id = %s AND mobile = %s",
-                                    (uid, r[2]), one=True):
+                                    (uid, n), one=True):
                             break
+        db.execute("UPDATE users SET contact_seq = %s WHERE id = %s", (last + added, uid))
     return jsonify(result | {"added": added, "stats": _stats(uid)})
 
 
@@ -233,6 +262,8 @@ def set_message(cid):
         return _err("Contact not found.", 404)
     body = _body()
     done = bool(body.get("done"))
+    if done and not VALID_RE.fullmatch(c["mobile"]):
+        return _err("This is not a valid mobile number, so it was not marked done.")
     at = parse_client_dt(body.get("at")) or now_str()
     if bool(c["message_done"]) != done:
         with db.transaction():
@@ -292,6 +323,35 @@ def set_final(cid):
                        "WHERE id = %s AND user_id = %s",
                        (1 if done else 0, at if done else None, now_str(), cid, uid))
             _log(uid, cid, "final_done" if done else "final_reopened", None, at)
+            if done and c["rejected"]:       # choosing Final Done replaces a rejection
+                _set_rejected(uid, cid, False, at)
+    elif done and c["rejected"]:
+        with db.transaction():
+            _set_rejected(uid, cid, False, at)
+    return _mutation_response(uid, cid)
+
+
+def _set_rejected(uid, cid, rejected, at):
+    db.execute("UPDATE contacts SET rejected = %s, rejected_at = %s, updated_at = %s "
+               "WHERE id = %s AND user_id = %s",
+               (1 if rejected else 0, at if rejected else None, now_str(), cid, uid))
+    _log(uid, cid, "rejected" if rejected else "unrejected", None, at)
+
+
+@bp.post("/contacts/<int:cid>/reject")
+@login_required
+def set_reject(cid):
+    uid = current_user()["id"]
+    c = _get_contact(uid, cid)
+    if not c:
+        return _err("Contact not found.", 404)
+    body = _body()
+    rejected = body.get("rejected")
+    if not isinstance(rejected, bool):
+        return _err("Invalid input.")
+    if bool(c["rejected"]) != rejected:
+        with db.transaction():
+            _set_rejected(uid, cid, rejected, parse_client_dt(body.get("at")) or now_str())
     return _mutation_response(uid, cid)
 
 

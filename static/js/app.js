@@ -40,7 +40,7 @@
 
   function api(path, opts) {
     opts = opts || {};
-    var init = { method: opts.method || "GET", credentials: "same-origin", signal: opts.signal,
+    var init = { method: opts.method || "GET", credentials: "same-origin", signal: opts.signal, keepalive: !!opts.keepalive,
       headers: { "Accept": "application/json", "X-CSRF-Token": CSRF } };
     if (opts.body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.body); }
     return fetch(path, init).then(function (r) {
@@ -125,33 +125,16 @@
   })();
 
   /* ================================================================ stats */
-  var tweens = new WeakMap();
-  function animateNumber(node, to) {
-    var from = parseInt(node.dataset.n || "0", 10);
-    node.dataset.n = to;
-    if (from === to || matchMedia("(prefers-reduced-motion: reduce)").matches || node.textContent === "–") {
-      node.textContent = fmtInt(to); return;
-    }
-    cancelAnimationFrame(tweens.get(node));
-    var start = performance.now(), dur = 520;
-    (function step(t) {
-      var k = Math.min(1, (t - start) / dur), e = 1 - Math.pow(1 - k, 3);
-      node.textContent = fmtInt(Math.round(from + (to - from) * e));
-      if (k < 1) tweens.set(node, requestAnimationFrame(step));
-    })(start);
-  }
   function renderStats(s) {
     if (!s) return;
     stats = s;
     lastTotalAll = s.total;
     $$(".stat", el.stats).forEach(function (card) {
       var key = card.dataset.stat, v = s[key] || 0;
-      animateNumber($("[data-value]", card), v);
-      $("[data-bar]", card).style.width = (s.total ? (key === "total" ? 100 : (v / s.total) * 100) : 0) + "%";
+      $("[data-value]", card).textContent = fmtInt(v);
     });
-    var open = s.messaged - s.final;
     $("#greetSub").textContent = s.total
-      ? fmtInt(s.pending) + " to message · " + fmtInt(Math.max(open, 0)) + " follow-ups open · " + fmtInt(s.final) + " finalised"
+      ? fmtInt(s.to_message) + " to message · " + fmtInt(s.followups) + " follow-ups open · " + fmtInt(s.final) + " finalised"
       : "Add your first numbers to get started.";
     highlightStat();
   }
@@ -175,7 +158,7 @@
       if (!turnOff) state[kv[0]] = kv[1];
     }
     syncFilterInputs(); reload();
-    el.wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    el.wrap.scrollIntoView({ block: "nearest" });
   });
 
   /* ================================================================ rendering */
@@ -190,73 +173,116 @@
   }
   function dateCell(s, field) {
     var d = parseDT(s);
-    if (!d) return '<td class="c-date date-cell"><span class="date-empty">—</span></td>';
-    return '<td class="c-date date-cell' + hitClass(field, s) + '" title="' + esc(fmtFull(s)) + '">' +
-      fmtDay(d) + '<span class="sub">' + fmtTime(d) + "</span></td>";
+    if (!d) return '<td class="c-date"><span class="date-empty">—</span></td>';
+    return '<td class="c-date' + hitClass(field, s) + '" title="' + esc(fmtFull(s)) + '">' + fmtDay(d) + ", " + fmtTime(d) + "</td>";
   }
   function reviewCell(c, n) {
     var text = c["call" + n + "_review"];
     var label = ["First", "Second", "Third"][n - 1] + " call review";
     return '<td class="c-review"><button type="button" class="review-btn' + (text ? "" : " is-empty") +
-      '" data-act="review" data-call="' + n + '" aria-label="' + label + '"' + (text ? ' title="' + esc(text) + '"' : "") + "><span>" +
-      (text ? esc(text) : "Add note") + "</span></button></td>";
+      '" data-act="review" data-call="' + n + '" aria-label="' + label + (text ? ": " + esc(text) : "") + '"' +
+      (text ? ' title="' + esc(text) + '"' : "") + "><span>" + (text ? esc(text) : "Add note") + "</span></button></td>";
   }
   function rowHTML(c, sn) {
-    var mDone = c.message_done, fDone = c.final_done;
-    return '<tr data-id="' + c.id + '">' +
+    var mDone = c.message_done, rej = c.rejected, fDone = c.final_done && !rej;
+    var statusAt = rej ? c.rejected_at : fDone ? c.final_at : null;
+    var status = rej ? ["badge-rejected", "REJECTED", "Rejected "] : fDone ? ["badge-final", "FINAL DONE", "Final done "] : ["", "PENDING", "Not finalised yet"];
+    return '<tr data-id="' + c.id + '"' + (rej ? ' class="is-rejected"' : "") + ">" +
       '<td class="c-sn">' + sn + "</td>" +
-      '<td class="c-uid' + hitClass("created", c.created_at) + '"><span class="uid">' + esc(c.uid) + '</span><span class="sub">Added ' + esc(fmtDay(parseDT(c.created_at))) + "</span></td>" +
+      '<td class="c-uid' + hitClass("created", c.created_at) + '" title="Added ' + esc(fmtFull(c.created_at)) + '">' + esc(c.code) + ' <span class="sub">' + fmtDay(parseDT(c.created_at)) + "</span></td>" +
       '<td class="c-mobile"><span class="mobile-cell"><span class="mobile-num">' + fmtMobile(c.mobile) + "</span>" +
-        '<button type="button" class="btn-icon btn-icon-sm copy-btn" data-act="copy" aria-label="Copy number" title="Copy number' + (mDone ? "" : " and mark message done") + '">' +
+        '<button type="button" class="btn-icon copy-btn" data-act="copy" aria-label="Copy number" title="Copy number' + (mDone ? "" : " and mark message done") + '">' +
         '<svg class="i i-sm"><use href="#i-copy"/></svg></button></span></td>' +
-      '<td class="c-status' + hitClass("message", c.message_at) + '"><button type="button" class="badge ' + (mDone ? "badge-done" : "badge-undone") + '" data-act="msg" ' +
-        'aria-pressed="' + mDone + '" title="' + (mDone ? "Messaged " + esc(fmtFull(c.message_at)) + " · click to undo" : "Click to mark as messaged") + '"><i></i>' + (mDone ? "DONE" : "UNDONE") + "</button>" +
-        (mDone && c.message_at ? '<span class="sub">' + fmtDay(parseDT(c.message_at)) + "</span>" : "") + "</td>" +
+      '<td class="c-msg' + hitClass("message", c.message_at) + '"><button type="button" class="badge' + (mDone ? " badge-done" : "") + '" data-act="msg" ' +
+        'aria-pressed="' + mDone + '" title="' + (mDone ? "Messaged " + esc(fmtFull(c.message_at)) + " · click to undo" : "Click to mark as messaged") + '">' + (mDone ? "DONE" : "UNDONE") + "</button>" +
+        (mDone && c.message_at ? ' <span class="sub">' + fmtDay(parseDT(c.message_at)) + "</span>" : "") + "</td>" +
       reviewCell(c, 1) + dateCell(c.call1_at, "call1") +
       reviewCell(c, 2) + dateCell(c.call2_at, "call2") +
       reviewCell(c, 3) + dateCell(c.call3_at, "call3") +
-      '<td class="c-status' + hitClass("final", c.final_at) + '"><span class="badge ' + (fDone ? "badge-final" : "badge-pending") + '" title="' + (fDone ? "Final done " + esc(fmtFull(c.final_at)) : "Not finalised yet") + '"><i></i>' + (fDone ? "FINAL DONE" : "PENDING") + "</span>" +
-        (fDone && c.final_at ? '<span class="sub">' + fmtDay(parseDT(c.final_at)) + "</span>" : "") + "</td>" +
-      '<td class="c-actions"><span class="actions">' +
-        '<button type="button" class="btn-icon act-final' + (fDone ? " is-on" : "") + '" data-act="final" aria-pressed="' + fDone + '" aria-label="' + (fDone ? "Reopen (undo final done)" : "Mark final done") + '" title="' + (fDone ? "Reopen" : "Mark final done") + '"><svg class="i"><use href="#' + (fDone ? "i-undo" : "i-check-circle") + '"/></svg></button>' +
-        '<a class="btn-icon" href="tel:+91' + c.mobile + '" aria-label="Call ' + fmtMobile(c.mobile) + '" title="Call"><svg class="i"><use href="#i-phone"/></svg></a>' +
-        '<button type="button" class="btn-icon" data-act="history" aria-label="Activity history" title="History"><svg class="i"><use href="#i-history"/></svg></button>' +
-        '<button type="button" class="btn-icon act-del" data-act="delete" aria-label="Delete contact" title="Delete"><svg class="i"><use href="#i-trash"/></svg></button>' +
-      "</span></td></tr>";
+      '<td class="c-final' + (hitClass("final", c.final_at) || hitClass("rejected", c.rejected_at)) + '"><span class="badge ' + status[0] + '" title="' + status[2] + esc(fmtFull(statusAt)) + '">' + status[1] + "</span>" +
+        (statusAt ? ' <span class="sub">' + fmtDay(parseDT(statusAt)) + "</span>" : "") + "</td>" +
+      '<td class="c-actions"><span class="actions">' + actionList(c).slice(1).map(actionHTML).join("") + "</span>" +
+        '<button type="button" class="act-toggle" data-act="toggle" aria-label="Actions for ' + fmtMobile(c.mobile) + '" aria-expanded="' + (openId === c.id) + '">' +
+        '<svg class="i"><use href="#i-chev-down"/></svg></button></td></tr>';
+  }
+
+  // Every action for a contact. Desktop shows them in the Actions column (Copy sits next to the
+  // number there); small screens show them in the row's expandable action bar.
+  function actionList(c) {
+    var fDone = c.final_done && !c.rejected;
+    return [
+      { act: "copy", icon: "i-copy", label: "Copy number" },
+      { act: "final", icon: fDone ? "i-undo" : "i-check", label: fDone ? "Reopen" : "Accept", title: fDone ? "Undo final done" : "Accept: mark final done", text: true },
+      { act: "reject", icon: c.rejected ? "i-undo" : "i-x", label: c.rejected ? "Restore" : "Reject", title: c.rejected ? "Undo the rejection and restore the previous status" : "Mark as rejected", text: true },
+      { act: "whatsapp", icon: "i-whatsapp", label: "WhatsApp", title: "Open WhatsApp chat" + (c.message_done ? "" : " and mark message done"), href: "https://wa.me/91" + c.mobile },
+      { act: "call", icon: "i-phone", label: "Call", href: "tel:+91" + c.mobile },
+      { act: "history", icon: "i-history", label: "History" },
+      { act: "delete", icon: "i-trash", label: "Delete" }
+    ];
+  }
+  function actionTag(a, cls, inner) {
+    var attrs = ' class="' + cls + " act-" + a.act + '" data-act="' + a.act + '" title="' + esc(a.title || a.label) + '"';
+    return a.href
+      ? "<a" + attrs + ' href="' + a.href + '"' + (a.act === "whatsapp" ? ' target="_blank" rel="noopener noreferrer"' : "") + ">" + inner + "</a>"
+      : '<button type="button"' + attrs + ">" + inner + "</button>";
+  }
+  function actionHTML(a) {
+    return a.text ? actionTag(a, "act-text", a.label)
+      : actionTag(a, "btn-icon", '<svg class="i i-sm" role="img" aria-label="' + a.label + '"><use href="#' + a.icon + '"/></svg>');
+  }
+
+  /* Expandable action bar: one extra row under the contact, at most one open at a time. */
+  var openId = null;
+  function barHTML(c) {
+    return '<tr class="bar-row' + (c.rejected ? " is-rejected" : "") + '" data-id="' + c.id + '"><td colspan="12"><div class="bar" role="group" aria-label="Actions for ' + fmtMobile(c.mobile) + '">' +
+      '<div class="bar-title"><b>' + fmtMobile(c.mobile) + "</b> " + esc(c.code) + "</div>" +
+      '<div class="bar-actions">' + actionList(c).map(function (a) {
+        return actionTag(a, "bar-btn", '<svg class="i"><use href="#' + a.icon + '"/></svg><span>' + a.label + "</span>");
+      }).join("") + "</div></div></td></tr>";
+  }
+  function setBar(id) {
+    var old = $(".bar-row", el.rows);
+    if (old) old.remove();
+    openId = id;
+    $$(".act-toggle", el.rows).forEach(function (b) { b.setAttribute("aria-expanded", String(+b.closest("tr").dataset.id === id)); });
+    var tr = id && el.rows.querySelector('tr[data-id="' + id + '"]');
+    if (!tr) return;
+    tr.insertAdjacentHTML("afterend", barHTML(rowsById.get(id)));
+    tr.nextSibling.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   function serialFor(id) {
     var idx = 0, i = 0;
     rowsById.forEach(function (_c, key) { if (key === id) idx = i; i++; });
     return (state.page - 1) * state.per_page + idx + 1;
   }
-  function updateRow(c, flashBadge) {
+  function updateRow(c) {
     rowsById.set(c.id, c);
     var tr = el.rows.querySelector('tr[data-id="' + c.id + '"]');
     if (!tr) return;
+    // Redrawing replaces the buttons, so put keyboard focus back where it was.
+    var f = document.activeElement, fRow = f && f.dataset.act && f.closest("tr");
+    var inBar = fRow && fRow.classList.contains("bar-row"), hadFocus = fRow && +fRow.dataset.id === c.id;
+    var bar = openId === c.id && tr.nextElementSibling;
     var tmp = document.createElement("tbody");
-    tmp.innerHTML = rowHTML(c, serialFor(c.id));
-    var fresh = tmp.firstChild;
-    tr.replaceWith(fresh);
-    if (flashBadge) {
-      var b = fresh.querySelector(flashBadge);
-      if (b) b.classList.add("is-pop");
+    tmp.innerHTML = rowHTML(c, serialFor(c.id)) + (bar ? barHTML(c) : "");
+    if (bar) bar.replaceWith(tmp.lastChild);
+    tr.replaceWith(tmp.firstChild);
+    if (hadFocus) {
+      var sel = '[data-act="' + f.dataset.act + '"]' + (f.dataset.call ? '[data-call="' + f.dataset.call + '"]' : "");
+      var again = el.rows.querySelector((inBar ? ".bar-row " : 'tr[data-id="' + c.id + '"] ') + sel);
+      if (again) again.focus({ preventScroll: true });
     }
   }
-  function skeleton() {
-    var cells = "", rows = "";
-    for (var c = 0; c < 12; c++) cells += "<td><span style=\"width:" + (40 + ((c * 37) % 50)) + '%"></span></td>';
-    for (var r = 0; r < 8; r++) rows += '<tr class="skel">' + cells + "</tr>";
-    el.rows.innerHTML = rows;
+  function showLoading() {
+    el.rows.innerHTML = '<tr class="loading"><td colspan="12">Loading contacts…</td></tr>';
   }
   function emptyState(filtered) {
     el.empty.hidden = false;
     el.empty.innerHTML = filtered
-      ? '<div><div class="empty-art"><svg class="i"><use href="#i-search"/></svg></div><h3>No contacts match</h3>' +
-        "<p>Try a different number or ID, or loosen the filters.</p>" +
-        '<button class="btn btn-glass" type="button" data-empty="clear"><svg class="i"><use href="#i-x"/></svg>Clear filters</button></div>'
-      : '<div><div class="empty-art"><svg class="i"><use href="#i-inbox"/></svg></div><h3>No numbers yet</h3>' +
-        "<p>Paste a list of mobile numbers and CallTrack will give each one its own permanent ID.</p>" +
-        '<button class="btn btn-primary" type="button" data-empty="add"><svg class="i"><use href="#i-plus"/></svg>Add numbers</button></div>';
+      ? "<h3>No contacts match</h3><p>Try a different number or ID, or loosen the filters.</p>" +
+        '<button class="btn" type="button" data-empty="clear">Clear filters</button>'
+      : "<h3>No numbers yet</h3><p>Paste a list of mobile numbers and CallTrack will give each one its own permanent ID.</p>" +
+        '<button class="btn btn-primary" type="button" data-empty="add">Add numbers</button>';
   }
   el.empty.addEventListener("click", function (e) {
     var b = e.target.closest("[data-empty]");
@@ -264,12 +290,12 @@
     if (b.dataset.empty === "add") openAdd(); else clearFilters();
   });
 
-  function renderList(data, animate) {
+  function renderList(data) {
     rowsById.clear();
     data.rows.forEach(function (c) { rowsById.set(c.id, c); });
     var base = (data.page - 1) * data.per_page;
     el.rows.innerHTML = data.rows.map(function (c, i) { return rowHTML(c, base + i + 1); }).join("");
-    if (animate) $$("tr", el.rows).forEach(function (tr, i) { tr.style.setProperty("--d", Math.min(i, 30)); tr.classList.add("is-in"); });
+    setBar(rowsById.has(openId) ? openId : null);
     el.count.textContent = fmtInt(data.total);
     var filtered = isFiltered();
     if (!data.rows.length) emptyState(filtered || (lastTotalAll && lastTotalAll > 0)); else el.empty.hidden = true;
@@ -304,11 +330,11 @@
     var b = e.target.closest("[data-page]");
     if (!b || b.disabled) return;
     state.page = +b.dataset.page;
-    load({ animate: true });
+    load();
     el.wrap.scrollTop = 0;
   });
 
-  var SUMMARY_LABELS = [["created", "added"], ["message", "messaged"], ["call1", "1st calls"], ["call2", "2nd calls"], ["call3", "3rd calls"], ["final", "final done"]];
+  var SUMMARY_LABELS = [["created", "added"], ["message", "messaged"], ["call1", "1st calls"], ["call2", "2nd calls"], ["call3", "3rd calls"], ["final", "final done"], ["rejected", "rejected"]];
   function renderSummary(sum) {
     if (!sum || !state.from) { el.summary.hidden = true; return; }
     var a = parseDT(state.from + " 00:00"), b = state.to && state.to > state.from ? parseDT(state.to + " 00:00") : null;
@@ -329,19 +355,18 @@
   /* ================================================================ loading */
   function isFiltered() { return !!(state.q || state.msg || state.final || state.stage || state.from); }
 
-  function load(opts) {
-    opts = opts || {};
+  function load() {
     if (listCtrl) listCtrl.abort();
     listCtrl = new AbortController();
     writeURL();
     highlightStat();
     updateFilterBadge();
-    if (firstLoad) skeleton(); else el.table.classList.add("is-loading");
+    if (firstLoad) showLoading(); else el.table.classList.add("is-loading");
     var p = new URLSearchParams();
     ["q", "msg", "final", "stage", "field", "from", "to", "sort", "page", "per_page"].forEach(function (k) { if (state[k] !== "" && state[k] != null) p.set(k, state[k]); });
     return api("/api/contacts?" + p.toString(), { signal: listCtrl.signal }).then(function (data) {
       state.page = data.page;
-      renderList(data, opts.animate || firstLoad);
+      renderList(data);
       firstLoad = false;
       el.table.classList.remove("is-loading");
     }).catch(function (err) {
@@ -351,7 +376,7 @@
       CT.toast(err.message, { kind: "error" });
     });
   }
-  function reload() { state.page = 1; return load({ animate: true }); }
+  function reload() { state.page = 1; return load(); }
   function refreshStats() { return api("/api/stats").then(renderStats).catch(function () {}); }
 
   /* ================================================================ filters */
@@ -414,13 +439,14 @@
   function guard(id, fn) {
     if (busy.has(id)) return;
     busy.add(id);
-    Promise.resolve().then(fn).finally(function () { busy.delete(id); });
+    // Errors are already shown as a toast where they happen.
+    Promise.resolve().then(fn).catch(function () {}).finally(function () { busy.delete(id); });
   }
 
   function setMessage(c, done, quiet) {
     var prev = c;
-    updateRow(Object.assign({}, c, { message_done: done, message_at: done ? localISO().replace("T", " ") : null }), ".c-status .badge");
-    return api("/api/contacts/" + c.id + "/message", { method: "POST", body: { done: done, at: localISO() } })
+    updateRow(Object.assign({}, c, { message_done: done, message_at: done ? localISO().replace("T", " ") : null }));
+    return api("/api/contacts/" + c.id + "/message", { method: "POST", body: { done: done, at: localISO() }, keepalive: true })   // still saved if WhatsApp takes over the screen
       .then(function (res) {
         updateRow(res.contact); renderStats(res.stats);
         if (!quiet) {
@@ -434,20 +460,62 @@
       .catch(function (err) { updateRow(prev); CT.toast(err.message, { kind: "error" }); throw err; });
   }
 
-  function setFinal(c, done, quiet) {
-    var prev = c;
-    updateRow(Object.assign({}, c, { final_done: done, final_at: done ? localISO().replace("T", " ") : null }), "td:nth-child(11) .badge");
-    return api("/api/contacts/" + c.id + "/final", { method: "POST", body: { done: done, at: localISO() } })
+  // Shared by Final Done and Reject: optimistic update, save, then offer Undo.
+  function setStatus(c, action, body, optimistic, message, undo) {
+    updateRow(Object.assign({}, c, optimistic));
+    body.at = localISO();
+    return api("/api/contacts/" + c.id + "/" + action, { method: "POST", body: body })
       .then(function (res) {
         updateRow(res.contact); renderStats(res.stats);
-        if (!quiet) {
-          CT.toast(done ? "Final done · " + fmtMobile(c.mobile) : "Reopened · " + fmtMobile(c.mobile), {
+        if (undo) {
+          CT.toast(message + " · " + fmtMobile(c.mobile), {
             kind: "success",
-            action: { label: "Undo", run: function () { guard(c.id, function () { return setFinal(res.contact, !done, true); }); } }
+            action: { label: "Undo", run: function () { guard(c.id, function () { return undo(res.contact); }); } }
           });
         }
+        return res.contact;
       })
-      .catch(function (err) { updateRow(prev); CT.toast(err.message, { kind: "error" }); });
+      .catch(function (err) { updateRow(c); CT.toast(err.message, { kind: "error" }); throw err; });
+  }
+  function stamp() { return localISO().replace("T", " "); }
+
+  function setFinal(c, done, quiet) {
+    return setStatus(c, "final", { done: done },
+      { final_done: done, final_at: done ? (c.final_at || stamp()) : null, rejected: done ? false : c.rejected, rejected_at: done ? null : c.rejected_at },
+      done ? "Final done" : "Reopened",
+      quiet ? null : function (now) {
+        if (!c.rejected) return setFinal(now, !done, true);
+        // Final Done replaced a rejection: put both statuses back as they were.
+        return (c.final_done ? Promise.resolve(now) : setFinal(now, false, true)).then(function (x) { return setRejected(x, true, true); });
+      });
+  }
+
+  function setRejected(c, rejected, quiet) {
+    return setStatus(c, "reject", { rejected: rejected }, { rejected: rejected, rejected_at: rejected ? stamp() : null },
+      rejected ? "Rejected" : "Rejection removed",
+      quiet ? null : function (now) { return setRejected(now, !rejected, true); });
+  }
+
+  // Copy and WhatsApp both count as messaging the contact.
+  function markMessaged(id, text, after) {
+    after = after || function () {};
+    var c = rowsById.get(id);
+    if (!c) return;
+    if (c.message_done) { after(id); CT.toast(text, { kind: "success" }); return; }
+    guard(id, function () {
+      return setMessage(c, true, true).then(function (fresh) {
+        after(id);
+        CT.toast(text + " · message marked done", {
+          kind: "success",
+          action: { label: "Undo", run: function () { guard(id, function () { return setMessage(fresh, false, true); }); } }
+        });
+      });
+    });
+  }
+  function showCopied(id) {
+    $$('tr[data-id="' + id + '"] [data-act="copy"]', el.rows).forEach(function (b) {
+      b.classList.add("is-copied"); $("use", b).setAttribute("href", "#i-check");
+    });
   }
 
   el.rows.addEventListener("click", function (e) {
@@ -457,26 +525,30 @@
     if (!c) return;
     var act = btn.dataset.act;
 
-    if (act === "copy") {
-      copyText(c.mobile).then(function () {
-        var cb = el.rows.querySelector('tr[data-id="' + id + '"] .copy-btn');
-        if (cb) { cb.classList.add("is-copied"); cb.querySelector("use").setAttribute("href", "#i-check"); }
-        if (c.message_done) { CT.toast("Copied " + fmtMobile(c.mobile), { kind: "success" }); return; }
-        guard(id, function () {
-          return setMessage(c, true, true).then(function (fresh) {
-            CT.toast("Copied " + fmtMobile(c.mobile) + " · message marked done", {
-              kind: "success",
-              action: { label: "Undo", run: function () { guard(id, function () { return setMessage(fresh, false, true); }); } }
-            });
-            var cb2 = el.rows.querySelector('tr[data-id="' + id + '"] .copy-btn');
-            if (cb2) { cb2.classList.add("is-copied"); cb2.querySelector("use").setAttribute("href", "#i-check"); }
-          }).catch(function () {});
-        });
-      }, function () { CT.toast("Couldn't access the clipboard. Number: " + c.mobile, { kind: "error", duration: 6000 }); });
+    if (act === "toggle") {
+      setBar(openId === id ? null : id);
+    } else if (act === "copy") {
+      copyText(c.mobile).then(function () { markMessaged(id, "Copied " + fmtMobile(c.mobile), showCopied); },
+        function () { CT.toast("Couldn't access the clipboard. Number: " + c.mobile, { kind: "error", duration: 6000 }); });
+    } else if (act === "whatsapp") {
+      if (!/^[6-9]\d{9}$/.test(c.mobile)) {
+        e.preventDefault();
+        CT.toast(c.mobile + " is not a valid mobile number.", { kind: "error" });
+        return;
+      }
+      // The link itself opens the chat; update the row only after the browser has followed it.
+      setTimeout(function () { markMessaged(id, "WhatsApp opened for " + fmtMobile(c.mobile)); }, 0);
     } else if (act === "msg") {
       guard(id, function () { return setMessage(c, !c.message_done).catch(function () {}); });
     } else if (act === "final") {
-      guard(id, function () { return setFinal(c, !c.final_done); });
+      guard(id, function () { return setFinal(c, c.rejected || !c.final_done); });
+    } else if (act === "reject") {
+      if (c.rejected) { guard(id, function () { return setRejected(c, false); }); return; }
+      confirmDialog({
+        title: "Reject " + fmtMobile(c.mobile) + "?",
+        text: "The contact is marked as REJECTED. Its ID, reviews and history are kept, and you can restore it at any time.",
+        ok: "Reject"
+      }).then(function (yes) { if (yes) guard(id, function () { return setRejected(c, true); }); });
     } else if (act === "review") {
       openReview(c, +btn.dataset.call);
     } else if (act === "history") {
@@ -484,17 +556,15 @@
     } else if (act === "delete") {
       confirmDialog({
         title: "Delete " + fmtMobile(c.mobile) + "?",
-        text: "This permanently removes the contact (" + c.uid + "), its reviews and its activity history.",
+        text: "This permanently removes the contact (" + c.code + "), its reviews and its activity history.",
         ok: "Delete"
       }).then(function (yes) {
         if (!yes) return;
         guard(id, function () {
           return api("/api/contacts/" + id, { method: "DELETE" }).then(function (res) {
             renderStats(res.stats);
-            var row = el.rows.querySelector('tr[data-id="' + id + '"]');
             CT.toast("Deleted " + fmtMobile(c.mobile), { kind: "success" });
-            if (row) { row.style.transition = "opacity .2s"; row.style.opacity = "0"; }
-            setTimeout(function () { load(); }, 200);
+            load();
           }).catch(function (err) { CT.toast(err.message, { kind: "error" }); });
         });
       });
@@ -561,7 +631,7 @@
       if (res.invalid) extra.push(fmtInt(res.invalid) + " invalid");
       CT.toast("Added " + fmtInt(res.added) + " number" + (res.added === 1 ? "" : "s") + (extra.length ? " · " + extra.join(", ") + " skipped" : ""), { kind: "success" });
       if (state.sort !== "custom" && state.sort !== "newest") state.sort = "custom";
-      state.page = 1; syncFilterInputs(); load({ animate: true });
+      state.page = 1; syncFilterInputs(); load();
     }).catch(function (err) {
       CT.toast(err.message, { kind: "error" });
       renderDry(lastDry);
@@ -571,16 +641,15 @@
   /* ================================================================ shuffle */
   $("#shuffleBtn").addEventListener("click", function () {
     var b = this;
-    if (b.classList.contains("is-busy")) return;
     if (!lastTotalAll) { CT.toast("Add some numbers first."); return; }
-    b.classList.add("is-busy"); b.disabled = true;
+    b.disabled = true;
     api("/api/contacts/shuffle", { method: "POST", body: {} }).then(function () {
       state.sort = "custom"; state.page = 1; syncFilterInputs();
-      return load({ animate: true });
+      return load();
     }).then(function () {
       CT.toast("Shuffled " + fmtInt(lastTotalAll) + " contacts · IDs and reviews unchanged", { kind: "success" });
     }).catch(function (err) { CT.toast(err.message, { kind: "error" }); })
-      .finally(function () { setTimeout(function () { b.classList.remove("is-busy"); b.disabled = false; }, 400); });
+      .finally(function () { b.disabled = false; });
   });
 
   /* ================================================================ review modal */
@@ -591,7 +660,7 @@
 
   function openReview(c, n) {
     rContact = c; drafts = {};
-    $("#reviewMeta").textContent = fmtMobile(c.mobile) + " · " + c.uid;
+    $("#reviewMeta").textContent = fmtMobile(c.mobile) + " · " + c.code;
     selectCall(n, true);
     CT.openModal(reviewModal);
     setTimeout(function () { rText.focus(); rText.setSelectionRange(rText.value.length, rText.value.length); }, 60);
@@ -608,7 +677,6 @@
       b.setAttribute("aria-selected", String(k === n));
       b.classList.toggle("has-note", !!c["call" + k + "_review"]);
     });
-    $(".seg-thumb", rTabs).style.transform = "translateX(" + (n - 1) * 100 + "%)";
     $("#reviewTitle").textContent = ["First", "Second", "Third"][n - 1] + " call review";
     $("#reviewClear").hidden = !c["call" + n + "_review"];
     var hist = $("#reviewHistory");
@@ -648,8 +716,6 @@
     api("/api/contacts/" + c.id + "/review", { method: "POST", body: { call: n, text: text, at: rAt.value ? rAt.value + (rAt.value.length === 16 ? ":00" : "") : null } })
       .then(function (res) {
         updateRow(res.contact); renderStats(res.stats);
-        var tr = el.rows.querySelector('tr[data-id="' + c.id + '"]');
-        if (tr) tr.classList.add("is-flash");
         CT.closeModal(reviewModal);
         CT.toast(text ? ["First", "Second", "Third"][n - 1] + " call review saved" : "Review cleared", { kind: "success" });
       })
@@ -660,40 +726,37 @@
   $("#reviewClear").addEventListener("click", function () {
     var label = ["first", "second", "third"][rCall - 1];
     CT.closeModal(reviewModal);
-    setTimeout(function () {
-      confirmDialog({ title: "Clear the " + label + " call review?", text: "The note and date are removed from the table. The old note stays in the activity history.", ok: "Clear review" })
-        .then(function (yes) {
-          if (!yes) return;
-          api("/api/contacts/" + rContact.id + "/review", { method: "POST", body: { call: rCall, text: "" } })
-            .then(function (res) { updateRow(res.contact); renderStats(res.stats); CT.toast("Review cleared", { kind: "success" }); })
-            .catch(function (err) { CT.toast(err.message, { kind: "error" }); });
-        });
-    }, 190);
+    confirmDialog({ title: "Clear the " + label + " call review?", text: "The note and date are removed from the table. The old note stays in the activity history.", ok: "Clear review" })
+      .then(function (yes) {
+        if (!yes) return;
+        api("/api/contacts/" + rContact.id + "/review", { method: "POST", body: { call: rCall, text: "" } })
+          .then(function (res) { updateRow(res.contact); renderStats(res.stats); CT.toast("Review cleared", { kind: "success" }); })
+          .catch(function (err) { CT.toast(err.message, { kind: "error" }); });
+      });
   });
 
   /* ================================================================ history modal */
-  var ACTION_META = {
-    message_done: ["Message done", "i-send", "ok"],
-    message_undone: ["Message marked undone", "i-undo", ""],
-    call1: ["First call review", "i-phone-call", "call"],
-    call2: ["Second call review", "i-phone-call", "call"],
-    call3: ["Third call review", "i-phone-call", "call"],
-    call1_cleared: ["First call review cleared", "i-x", ""],
-    call2_cleared: ["Second call review cleared", "i-x", ""],
-    call3_cleared: ["Third call review cleared", "i-x", ""],
-    final_done: ["Final done", "i-flag", "ok"],
-    final_reopened: ["Final reopened", "i-undo", ""]
+  var ACTION_LABELS = {
+    message_done: "Message done",
+    message_undone: "Message marked undone",
+    call1: "First call review",
+    call2: "Second call review",
+    call3: "Third call review",
+    call1_cleared: "First call review cleared",
+    call2_cleared: "Second call review cleared",
+    call3_cleared: "Third call review cleared",
+    final_done: "Final done",
+    final_reopened: "Final reopened",
+    rejected: "Rejected",
+    unrejected: "Rejection removed"
   };
   function timelineItem(it) {
-    var m = ACTION_META[it.action] || [it.action, "i-sparkle", ""];
-    return '<li><span class="tl-dot ' + m[2] + '"><svg class="i"><use href="#' + m[1] + '"/></svg></span><div>' +
-      '<div class="tl-title">' + esc(m[0]) + "</div>" +
-      (it.detail ? '<div class="tl-text">' + esc(it.detail) + "</div>" : "") +
-      '<div class="tl-time">' + esc(fmtFull(it.at)) + "</div></div></li>";
+    return '<li><div class="tl-title">' + esc(ACTION_LABELS[it.action] || it.action) + '<span class="tl-time">' + esc(fmtFull(it.at)) + "</span></div>" +
+      (it.detail ? '<div class="tl-text">' + esc(it.detail) + "</div>" : "") + "</li>";
   }
   var historyModal = $("#historyModal");
   function openHistory(c) {
-    $("#historyMeta").textContent = fmtMobile(c.mobile) + " · " + c.uid + " · added " + fmtFull(c.created_at);
+    $("#historyMeta").textContent = fmtMobile(c.mobile) + " · " + c.code + " · added " + fmtFull(c.created_at);
     var list = $("#historyList");
     list.innerHTML = '<li class="timeline-empty">Loading…</li>';
     CT.openModal(historyModal);

@@ -1,21 +1,9 @@
-/* CallTrack core: lite-mode detection, toasts, dialogs, PWA install. Loaded on every page. */
+/* CallTrack core: toasts, dialogs, PWA install. Loaded on every page. */
 (function () {
   "use strict";
-  var root = document.documentElement;
-
-  // Reduce blur/animation on low-power devices (runs before first paint).
-  try {
-    var lowCPU = navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4;
-    var lowMem = navigator.deviceMemory && navigator.deviceMemory <= 4;
-    var saveData = navigator.connection && navigator.connection.saveData;
-    var reduceT = window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches;
-    if ((lowCPU && lowMem) || saveData || reduceT) root.classList.add("lite");
-  } catch (e) { /* ignore */ }
-
   var CT = (window.CT = window.CT || {});
 
   /* ---------------------------------------------------------------- toasts */
-  var ICONS = { success: "i-check-circle", error: "i-alert", info: "i-sparkle" };
   CT.toast = function (message, opts) {
     opts = opts || {};
     var box = document.getElementById("toasts");
@@ -24,8 +12,7 @@
     var el = document.createElement("div");
     el.className = "toast toast-" + kind;
     el.setAttribute("role", kind === "error" ? "alert" : "status");
-    el.innerHTML = '<span class="toast-icon"><svg class="i"><use href="#' + ICONS[kind] + '"/></svg></span>' +
-      '<span class="toast-msg"></span>';
+    el.innerHTML = '<span class="toast-msg"></span>';
     el.querySelector(".toast-msg").textContent = message;
     if (opts.action) {
       var b = document.createElement("button");
@@ -41,25 +28,17 @@
     el.addEventListener("mouseleave", function () { timer = setTimeout(dismiss, 1600); });
     function dismiss() {
       clearTimeout(timer);
-      if (!el.isConnected || el.classList.contains("is-out")) return;
-      el.classList.add("is-out");
-      el.addEventListener("animationend", function () { el.remove(); }, { once: true });
-      setTimeout(function () { el.remove(); }, 400);
+      el.remove();
     }
     return dismiss;
   };
 
   /* ---------------------------------------------------------------- dialogs */
   CT.openModal = function (dlg) {
-    if (dlg.open) return;
-    dlg.classList.remove("is-closing");
-    dlg.showModal();
+    if (!dlg.open) dlg.showModal();
   };
   CT.closeModal = function (dlg, value) {
-    if (!dlg.open || dlg.classList.contains("is-closing")) return;
-    var reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    dlg.classList.add("is-closing");
-    setTimeout(function () { dlg.classList.remove("is-closing"); dlg.close(value || ""); }, reduce ? 0 : 170);
+    if (dlg.open) dlg.close(value || "");
   };
   document.addEventListener("click", function (e) {
     var dlg = e.target.closest && e.target.closest("dialog.modal");
@@ -67,7 +46,7 @@
     // Backdrop click (the dialog element itself, outside the card) or [data-close].
     if (e.target === dlg || e.target.closest("[data-close]")) { e.preventDefault(); CT.closeModal(dlg, "cancel"); }
   });
-  document.addEventListener("cancel", function (e) {      // Esc key → animated close
+  document.addEventListener("cancel", function (e) {      // Esc key counts as Cancel
     if (e.target.matches && e.target.matches("dialog.modal")) { e.preventDefault(); CT.closeModal(e.target, "cancel"); }
   }, true);
 
@@ -94,15 +73,13 @@
     c.querySelector("[data-ios]").hidden = !(isIOS && !deferred);
     c.querySelector("[data-default]").hidden = isIOS && !deferred;
     c.querySelector("#installBtn").hidden = isIOS && !deferred;
-    c.classList.remove("is-out");
     c.hidden = false;
   }
   function hideCard(remember) {
     var c = card();
     if (!c || c.hidden) return;
     if (remember) localStorage.setItem(DISMISS_KEY, String(Date.now()));
-    c.classList.add("is-out");
-    setTimeout(function () { c.hidden = true; c.classList.remove("is-out"); }, 240);
+    c.hidden = true;
   }
   CT.install = function () {
     if (deferred) {

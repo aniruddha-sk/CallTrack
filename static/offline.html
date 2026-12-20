@@ -4,18 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Offline · CallTrack</title>
-  <meta name="theme-color" content="#100B26">
+  <meta name="theme-color" content="#FFFFFF">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/icon-32.png">
-  <link rel="stylesheet" href="/static/css/app.css?v=1.0.0">
+  <link rel="stylesheet" href="/static/css/app.css?v=__VERSION__">
 </head>
 <body>
-  <div class="ambient" aria-hidden="true"><span class="orb orb-a"></span><span class="orb orb-b"></span><span class="orb orb-c"></span><span class="grain"></span></div>
-  <main class="offline">
-    <section class="auth-card glass glass-edge reveal">
-      <img src="/static/icons/icon-128.png" alt="CallTrack" width="64" height="64" style="margin:0 auto 18px;border-radius:16px">
-      <h2>You're offline</h2>
-      <p>CallTrack needs a connection to load and save your contacts. Your data is safe on the server.</p>
-      <a class="btn btn-primary btn-lg btn-block" href="/">Try again</a>
+  <main class="auth">
+    <section class="auth-card">
+      <div class="brand"><img src="/static/icons/icon-64.png" alt="" width="32" height="32"><span class="brand-name">CallTrack</span></div>
+      <h1>You're offline</h1>
+      <p class="muted auth-sub">CallTrack needs a connection to load and save your contacts. Your data is safe on the server.</p>
+      <a class="btn btn-primary btn-block" href="/">Try again</a>
     </section>
   </main>
 </body>

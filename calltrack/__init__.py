@@ -9,7 +9,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory, session
 from . import db
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSET_VERSION = "1.0.0"
+ASSET_VERSION = "2.1.0"
 
 
 def _load_dotenv(path):
@@ -114,11 +114,13 @@ def create_app(overrides=None):
         return resp
 
     # ------------------------------------------------------------------ PWA files at root scope
+    def versioned(name):
+        src = (Path(app.static_folder) / name).read_text(encoding="utf-8")
+        return src.replace("__VERSION__", ASSET_VERSION)
+
     @app.get("/sw.js")
     def service_worker():
-        src = (Path(app.static_folder) / "sw.js").read_text(encoding="utf-8")
-        resp = app.response_class(src.replace("__VERSION__", ASSET_VERSION),
-                                  mimetype="application/javascript")
+        resp = app.response_class(versioned("sw.js"), mimetype="application/javascript")
         resp.headers["Service-Worker-Allowed"] = "/"
         resp.headers["Cache-Control"] = "no-cache"
         return resp
@@ -140,7 +142,7 @@ def create_app(overrides=None):
 
     @app.get("/offline")
     def offline():
-        return send_from_directory(app.static_folder, "offline.html", max_age=0)
+        return versioned("offline.html")
 
     from .auth import bp as auth_bp
     from .api import bp as api_bp

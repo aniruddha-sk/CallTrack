@@ -21,6 +21,12 @@ the install prompt only work on HTTPS (or `localhost`).
 
 `DB_ENGINE=sqlite` exists only for local development and the tests. Use MySQL for real data.
 
+### Upgrading an existing database
+
+Just start the new version. It adds any missing columns and indexes, and gives
+existing contacts their CT001-style IDs in the order they were added. Nothing is deleted. If the app's MySQL user has no
+`ALTER` permission, run `schema/upgrade.sql` once instead.
+
 ## Tests
 
 ```bash
@@ -30,11 +36,14 @@ python -m unittest discover -s tests -v
 ## Features
 
 - **Accounts:** usernames are unique (case-insensitive). Passwords are hashed with Werkzeug scrypt. Sessions are signed and HttpOnly. Every form and API write is CSRF-protected, and failed logins are throttled. Every query is scoped to the signed-in user.
-- **Add numbers:** paste any amount, separated by new lines, commas, semicolons or spaces. `+91`/`0` prefixes and inner spaces are stripped, and only 10-digit numbers starting with 6–9 are accepted. A live preview shows new / already saved / repeated / invalid counts before anything is saved. Each new number gets a permanent ID like `CT-7K3M9QX2`. New numbers appear at the top.
+- **Add numbers:** paste any amount, separated by new lines, commas, semicolons or spaces. `+91`/`0` prefixes and inner spaces are stripped, and only 10-digit numbers starting with 6–9 are accepted. A live preview shows new / already saved / repeated / invalid counts before anything is saved. Each new number gets a permanent short ID: CT001, CT002, … counted separately for each user. IDs never change and a deleted contact's ID is not given to anyone else. New numbers appear at the top.
 - **Copy:** the copy button next to a number copies it and marks the message DONE with the current time. Click the DONE badge to revert. Toasts offer Undo.
+- **WhatsApp:** opens the contact's chat through `wa.me` and marks the message DONE, like Copy. It never sends anything by itself.
 - **Call reviews:** 1st/2nd/3rd call notes with an editable date and time, plus quick-note chips. Older notes are never lost: they stay in the activity history (⟲ button).
-- **Final done:** toggle per row; it is reversible.
-- **Search and filters:** search by number or ID. Filter by message status, final status, stage (needs message, pending follow-ups, needs 1st/2nd/3rd call, awaiting final, call completed) and a date or date range. The date applies to any activity or to one specific event. With a date set, a strip shows what happened that day, and matching cells are highlighted. Filters combine, and they live in the URL.
+- **Accept (Final Done):** toggle per row; it is reversible.
+- **Action bar:** on phones and small tablets (up to 900px) each row has one button, frozen at the right edge, that opens all of that contact's actions underneath it. One bar is open at a time. Wider screens show the buttons in the Actions column.
+- **Reject:** marks a contact REJECTED after a confirmation and highlights its row in light red. Nothing is deleted: **Restore** brings back the exact previous status, and **Accept** moves it straight to Final Done. The Final status filter can show only rejected contacts or exclude them. Rejected contacts don't count as Final Done or open follow-ups.
+- **Search and filters:** search by number or ID. Filter by message status, final status (including rejected / exclude rejected), stage (needs message, pending follow-ups, needs 1st/2nd/3rd call, awaiting final, call completed) and a date or date range. The date applies to any activity or to one specific event. With a date set, a strip shows what happened that day, and matching cells are highlighted. Filters combine, and they live in the URL.
 - **Stat cards:** these double as one-click filters.
 - **Shuffle:** randomises the saved order of all contacts. IDs, statuses and reviews are untouched.
 - **Pagination:** 25/50/100/200 rows per page. Indexed columns keep thousands of rows fast.
@@ -46,8 +55,8 @@ python -m unittest discover -s tests -v
 app.py                  entry point
 calltrack/              Flask app: __init__ (config, security headers, CSRF), auth, api, db, numbers
 templates/              base, auth (login/register), app (dashboard + modals), icon sprite
-static/css/app.css      the whole design system (tokens → components → responsive → lite mode)
-static/js/core.js       toasts, dialogs, PWA install, low-power detection (every page)
+static/css/app.css      the whole flat, spreadsheet-style design (tokens → components → responsive)
+static/js/core.js       toasts, dialogs, PWA install (every page)
 static/js/app.js        dashboard
 static/js/auth.js       login/register helpers
 static/sw.js            service worker (version injected by the server)

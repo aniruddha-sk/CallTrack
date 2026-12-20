@@ -22,6 +22,7 @@ MYSQL_SCHEMA = [
         id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
         username VARCHAR(32) NOT NULL,
         password_hash VARCHAR(255) NOT NULL,
+        contact_seq INT UNSIGNED NOT NULL DEFAULT 0,
         created_at DATETIME NOT NULL,
         UNIQUE KEY uq_users_username (username)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
@@ -29,6 +30,7 @@ MYSQL_SCHEMA = [
         id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
         user_id INT UNSIGNED NOT NULL,
         uid CHAR(11) NOT NULL,
+        contact_no INT UNSIGNED NULL,
         mobile CHAR(10) NOT NULL,
         sort_order INT NOT NULL DEFAULT 0,
         message_done TINYINT(1) NOT NULL DEFAULT 0,
@@ -38,10 +40,13 @@ MYSQL_SCHEMA = [
         call3_review TEXT NULL, call3_at DATETIME NULL,
         final_done TINYINT(1) NOT NULL DEFAULT 0,
         final_at DATETIME NULL,
+        rejected TINYINT(1) NOT NULL DEFAULT 0,
+        rejected_at DATETIME NULL,
         created_at DATETIME NOT NULL,
         updated_at DATETIME NOT NULL,
         UNIQUE KEY uq_contacts_uid (uid),
         UNIQUE KEY uq_contacts_user_mobile (user_id, mobile),
+        UNIQUE KEY uq_contacts_user_no (user_id, contact_no),
         KEY ix_contacts_order (user_id, sort_order, id),
         KEY ix_contacts_created (user_id, created_at),
         KEY ix_contacts_message (user_id, message_at),
@@ -49,6 +54,7 @@ MYSQL_SCHEMA = [
         KEY ix_contacts_call2 (user_id, call2_at),
         KEY ix_contacts_call3 (user_id, call3_at),
         KEY ix_contacts_final (user_id, final_at),
+        KEY ix_contacts_rejected (user_id, rejected_at),
         CONSTRAINT fk_contacts_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
     """CREATE TABLE IF NOT EXISTS activity (
@@ -66,14 +72,72 @@ MYSQL_SCHEMA = [
 ]
 
 
+# Columns added after the first release. Each is added to an existing table only if
+# missing, so start-up upgrades old databases without losing rows.
+ADDED_COLUMNS = [
+    ("contacts", "rejected", "TINYINT(1) NOT NULL DEFAULT 0"),
+    ("contacts", "rejected_at", "DATETIME NULL"),
+    ("contacts", "contact_no", "INT UNSIGNED NULL"),
+    ("users", "contact_seq", "INT UNSIGNED NOT NULL DEFAULT 0"),
+]
+ADDED_INDEXES = [
+    ("ix_contacts_rejected", "INDEX ix_contacts_rejected (user_id, rejected_at)"),
+    ("uq_contacts_user_no", "UNIQUE INDEX uq_contacts_user_no (user_id, contact_no)"),
+]
+# Contacts are displayed as CT001, CT002, ... (contact_no, per user). users.contact_seq is the
+# last number handed out; it only ever goes up, so a deleted contact's number is never reused.
+NUMBER_OLD_CONTACTS = (
+    "SELECT c.id, u.contact_seq + ROW_NUMBER() OVER (PARTITION BY c.user_id ORDER BY c.id) AS no "
+    "FROM contacts c JOIN users u ON u.id = c.user_id WHERE c.contact_no IS NULL")
+SYNC_COUNTERS = (
+    "UPDATE users SET contact_seq = (SELECT MAX(contact_no) FROM contacts WHERE user_id = users.id) "
+    "WHERE contact_seq < (SELECT COALESCE(MAX(contact_no), 0) FROM contacts WHERE user_id = users.id)")
+
+
+def _migrate_mysql(cur):
+    # One worker upgrades at a time; the others wait and then find nothing to do.
+    cur.execute("SELECT GET_LOCK('calltrack_migrate', 60)")
+    if cur.fetchone()[0] != 1:
+        raise RuntimeError("Another CallTrack process is still upgrading the database.")
+    try:
+        cur.execute("SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()")
+        have = set(cur.fetchall())
+        for table, name, spec in ADDED_COLUMNS:
+            if (table, name) not in have:
+                cur.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
+        cur.execute("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'contacts'")
+        have = {r[0] for r in cur.fetchall()}
+        for name, spec in ADDED_INDEXES:
+            if name not in have:
+                cur.execute(f"ALTER TABLE contacts ADD {spec}")
+        cur.execute(f"UPDATE contacts JOIN ({NUMBER_OLD_CONTACTS}) t ON t.id = contacts.id "
+                    "SET contacts.contact_no = t.no")
+        cur.execute(SYNC_COUNTERS)
+        cur.execute("COMMIT")
+    finally:
+        cur.execute("SELECT RELEASE_LOCK('calltrack_migrate')")
+        cur.fetchall()
+
+
+def _migrate_sqlite(conn):
+    for table, name, spec in ADDED_COLUMNS:
+        if name not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
+    conn.execute(f"UPDATE contacts SET contact_no = t.no FROM ({NUMBER_OLD_CONTACTS}) AS t WHERE contacts.id = t.id")
+    conn.execute(SYNC_COUNTERS)
+
+
 def _sqlite_schema():
-    out = []
+    """Return (create-table statements, create-index statements)."""
+    out, indexes = [], []
     for stmt in MYSQL_SCHEMA:
         s = stmt.split(") ENGINE=")[0] + ")"
         s = s.replace("BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
         s = s.replace("INT UNSIGNED AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
         s = s.replace("UNSIGNED", "").replace("TINYINT(1)", "INTEGER")
         s = re.sub(r"\s+KEY ix_\w+ \([^)]*\),?", "", s)
+        s = re.sub(r"\s+UNIQUE KEY uq_contacts_user_no \([^)]*\),", "", s)      # created as an index below
         s = re.sub(r"UNIQUE KEY \w+ \(", "UNIQUE (", s)
         s = re.sub(r"CONSTRAINT \w+ FOREIGN KEY", "FOREIGN KEY", s)
         s = re.sub(r",\s*\)$", ")", s.strip())
@@ -81,11 +145,12 @@ def _sqlite_schema():
     for table, col in [("contacts", "sort_order, id"), ("contacts", "created_at"),
                        ("contacts", "message_at"), ("contacts", "call1_at"),
                        ("contacts", "call2_at"), ("contacts", "call3_at"),
-                       ("contacts", "final_at")]:
+                       ("contacts", "final_at"), ("contacts", "rejected_at")]:
         name = "ix_%s_%s" % (table, col.split(",")[0])
-        out.append(f"CREATE INDEX IF NOT EXISTS {name} ON {table} (user_id, {col})")
-    out.append("CREATE INDEX IF NOT EXISTS ix_activity_contact ON activity (contact_id, id)")
-    return out
+        indexes.append(f"CREATE INDEX IF NOT EXISTS {name} ON {table} (user_id, {col})")
+    indexes.append("CREATE UNIQUE INDEX IF NOT EXISTS uq_contacts_user_no ON contacts (user_id, contact_no)")
+    indexes.append("CREATE INDEX IF NOT EXISTS ix_activity_contact ON activity (contact_id, id)")
+    return out, indexes
 
 
 # --------------------------------------------------------------------------- connections
@@ -207,7 +272,7 @@ def is_integrity_error(exc):
 
 
 def init_db(app):
-    """Create the database (MySQL) and tables if they do not exist."""
+    """Create the database and tables if missing, then add any newer columns."""
     cfg = app.config
     if cfg["DB_ENGINE"] == "mysql":
         import mysql.connector
@@ -224,12 +289,17 @@ def init_db(app):
         cur.execute(f"USE `{name}`")
         for stmt in MYSQL_SCHEMA:
             cur.execute(stmt)
+        _migrate_mysql(cur)
         conn.commit()
         cur.close()
         conn.close()
     else:
         conn = _sqlite_connect(cfg["SQLITE_PATH"])
-        for stmt in _sqlite_schema():
+        tables, indexes = _sqlite_schema()
+        for stmt in tables:
+            conn.execute(stmt)
+        _migrate_sqlite(conn)
+        for stmt in indexes:
             conn.execute(stmt)
         conn.commit()
         conn.close()
