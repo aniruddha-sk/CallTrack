@@ -1,19 +1,46 @@
-"""Backend tests (run against a throw-away SQLite database).
+"""Tests against a real PostgreSQL server.
 
+    TEST_DATABASE_URL=postgresql://postgres:PASSWORD@localhost:5432/postgres
     python -m unittest discover -s tests -v
+
+The login needs CREATEDB and CREATEROLE. The tests create their own temporary database on that server
+and drop it at the end; DATABASE_URL and existing databases are never touched.
 """
 import os
 import re
+import secrets
 import sys
-import tempfile
+import threading
+import time
 import unittest
+from datetime import timedelta
 from pathlib import Path
+from unittest import mock
+
+import psycopg
+from psycopg.conninfo import make_conninfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-os.environ["DB_ENGINE"] = "sqlite"
 
-from calltrack import create_app            # noqa: E402
-from calltrack.numbers import parse_numbers  # noqa: E402
+import calltrack                                                     # noqa: E402
+from calltrack import auth, create_app, db                           # noqa: E402
+from calltrack.numbers import parse_numbers                          # noqa: E402
+
+calltrack.load_env()
+SERVER = os.environ.get("TEST_DATABASE_URL")
+TEST_DB = "calltrack_test_" + secrets.token_hex(4)
+
+
+def setUpModule():
+    if SERVER:
+        with psycopg.connect(SERVER, autocommit=True) as conn:
+            conn.execute(f"CREATE DATABASE {TEST_DB}")
+
+
+def tearDownModule():
+    if SERVER:
+        with psycopg.connect(SERVER, autocommit=True) as conn:
+            conn.execute(f"DROP DATABASE {TEST_DB} WITH (FORCE)")
 
 
 class NumberParsingTest(unittest.TestCase):
@@ -35,17 +62,47 @@ class NumberParsingTest(unittest.TestCase):
         self.assertEqual(len(invalid), 4)
 
 
-class AppTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.app = create_app({"SQLITE_PATH": os.path.join(self.tmp.name, "t.sqlite3"), "DB_ENGINE": "sqlite"})
-        # create_app already ran init_db with the env path; run again for the override path
-        from calltrack import db
-        db.init_db(self.app)
-        self.c = self.app.test_client()
+class ConfigTest(unittest.TestCase):
+    def test_missing_or_placeholder_settings_are_named(self):
+        for name in ("DATABASE_URL", "SECRET_KEY"):
+            for value in ("", "YOUR_VALUE"):
+                env = {"DATABASE_URL": "postgresql://u:p@localhost/db", "SECRET_KEY": "x", name: value}
+                with mock.patch.dict(os.environ, env), self.assertRaisesRegex(db.ConfigError, name):
+                    create_app()
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    def test_errors_never_contain_the_password(self):
+        for url in ("postgresql://u:s3cret@host:bad/db", "postgresql://u:s3cret#x@host/db", "s3cret",
+                    "postgresql://u:s3cret@127.0.0.1:1/db"):
+            with self.assertRaises(db.ConfigError) as caught:
+                db.migrate(url)
+            self.assertNotIn("s3cret", str(caught.exception))
+
+    def test_remote_connections_use_ssl(self):
+        remote = "postgresql://postgres.ref:p%40ss@aws-0-ap-south-1.pooler.supabase.com:6543/postgres"
+        params = db.connection_params(remote)
+        self.assertEqual((params["sslmode"], params["password"], params["port"]), ("require", "p@ss", "6543"))
+        self.assertIsNone(params["prepare_threshold"])
+        self.assertEqual(db.connection_params(remote + "?sslmode=verify-full")["sslmode"], "verify-full")
+        self.assertNotIn("sslmode", db.connection_params("postgresql://u:p@localhost/db"))
+
+
+@unittest.skipUnless(SERVER, "set TEST_DATABASE_URL to run the database tests")
+class AppTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.url = make_conninfo(SERVER, dbname=TEST_DB)
+        cls.app = create_app({"DATABASE_URL": cls.url, "SECRET_KEY": "test", "SESSION_COOKIE_SECURE": False})
+        cls.admin = psycopg.connect(cls.url, autocommit=True)         # sees everything, like the owner
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.admin.close()
+        cls.app.extensions["db_pool"].close()
+
+    def setUp(self):
+        self.admin.execute("TRUNCATE users RESTART IDENTITY CASCADE")
+        auth._FAILS.clear()
+        self.c = self.app.test_client()
 
     # helpers ---------------------------------------------------------------
     def csrf(self, client=None):
@@ -104,11 +161,9 @@ class AppTest(unittest.TestCase):
 
     def test_password_is_hashed(self):
         self.register()
-        with self.app.app_context():
-            from calltrack import db
-            row = db.query("SELECT password_hash FROM users WHERE username = 'alice'", one=True)
-        self.assertNotIn("password123", row["password_hash"])
-        self.assertTrue(row["password_hash"].startswith(("scrypt:", "pbkdf2:")))
+        stored = self.admin.execute("SELECT password_hash FROM users WHERE username = 'alice'").fetchone()[0]
+        self.assertNotIn("password123", stored)
+        self.assertTrue(stored.startswith(("scrypt:", "pbkdf2:")))
 
     # contacts ----------------------------------------------------------------
     def test_bulk_add_dry_run_duplicates_and_uids(self):
@@ -182,9 +237,7 @@ class AppTest(unittest.TestCase):
     def test_searching_a_unique_id_finds_only_that_contact(self):
         self.register()
         self.api("POST", "/api/contacts/bulk", {"text": "7058542189\n7058543502"})
-        from calltrack import db
-        with self.app.app_context(), db.transaction():
-            db.execute("UPDATE contacts SET uid = 'CT-7A0B5C8D' WHERE mobile = '7058543502'")
+        self.admin.execute("UPDATE contacts SET uid = 'CT-7A0B5C8D' WHERE mobile_number = '7058543502'")
         rows = self.api("GET", "/api/contacts?q=ct-7a0b5c8d").get_json()["rows"]
         self.assertEqual([r["mobile"] for r in rows], ["7058543502"])
         self.assertEqual(self.api("GET", "/api/contacts?q=70585").get_json()["total"], 2)
@@ -230,29 +283,6 @@ class AppTest(unittest.TestCase):
         self.assertFalse(c["rejected"])
         self.assertIsNone(c["rejected_at"])
         self.assertEqual(self.api("POST", f"/api/contacts/{cid}/reject", {}).status_code, 400)
-
-    def test_upgrade_keeps_existing_rows(self):
-        """A database from before the reject feature gains the columns and keeps its data."""
-        import sqlite3
-        from calltrack import db
-        self.register()
-        self.api("POST", "/api/contacts/bulk", {"text": "7058542189\n7058543502"})
-        before = self.api("GET", "/api/contacts").get_json()["rows"]
-        conn = sqlite3.connect(self.app.config["SQLITE_PATH"])
-        conn.execute("DROP INDEX ix_contacts_rejected_at")
-        conn.execute("DROP INDEX uq_contacts_user_no")
-        conn.execute("ALTER TABLE contacts DROP COLUMN contact_no")
-        conn.execute("ALTER TABLE users DROP COLUMN contact_seq")
-        conn.execute("ALTER TABLE contacts DROP COLUMN rejected_at")
-        conn.execute("ALTER TABLE contacts DROP COLUMN rejected")
-        conn.commit()
-        conn.close()
-        db.init_db(self.app)
-        db.init_db(self.app)      # running it again is harmless
-        self.assertEqual(self.api("GET", "/api/contacts").get_json()["rows"], before)
-        self.assertEqual([r["code"] for r in before], ["CT001", "CT002"])
-        self.api("POST", "/api/contacts/bulk", {"text": "7058630944"})      # numbering carries on
-        self.assertEqual(self.api("GET", "/api/contacts").get_json()["rows"][0]["code"], "CT003")
 
     def test_contact_ids_are_short_permanent_and_never_reused(self):
         self.register()
@@ -307,6 +337,9 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.api("GET", "/api/contacts", client=other).get_json()["total"], 0)
         self.assertEqual(self.api("POST", f"/api/contacts/{alice_id}/message", {"done": True}, client=other).status_code, 404)
         self.assertEqual(self.api("GET", f"/api/contacts/{alice_id}/history", client=other).status_code, 404)
+        self.assertEqual(self.api("POST", f"/api/contacts/{alice_id}/review", {"call": 1, "text": "x", "at": "2026-12-15T10:00"},
+                                  client=other).status_code, 404)
+        self.assertEqual(self.api("POST", f"/api/contacts/{alice_id}/final", {"done": True}, client=other).status_code, 404)
         self.assertEqual(self.api("POST", f"/api/contacts/{alice_id}/reject", {"rejected": True}, client=other).status_code, 404)
         self.assertFalse(self.api("GET", "/api/contacts").get_json()["rows"][0]["rejected"])
         self.assertEqual(self.api("DELETE", f"/api/contacts/{alice_id}", client=other).status_code, 404)
@@ -322,6 +355,194 @@ class AppTest(unittest.TestCase):
         r = self.api("DELETE", f"/api/contacts/{cid}").get_json()
         self.assertEqual(r["stats"]["total"], 0)
 
+    # accounts ----------------------------------------------------------------
+    def test_session_expires(self):
+        with mock.patch.dict(self.app.config, PERMANENT_SESSION_LIFETIME=timedelta(seconds=1)):
+            self.register()
+            self.assertEqual(self.c.get("/api/stats").status_code, 200)
+            time.sleep(2.1)
+            self.assertEqual(self.c.get("/api/stats").status_code, 401)
+
+    def test_cookie_from_the_mysql_version_is_not_accepted(self):
+        self.register()
+        old = self.app.test_client()
+        with old.session_transaction() as session:
+            session["uid"] = 1
+        self.assertEqual(old.get("/api/stats").status_code, 401)
+
+    def test_disabled_account(self):
+        self.register()
+        self.admin.execute("UPDATE users SET is_active = false")
+        self.assertEqual(self.c.get("/api/stats").status_code, 401)
+        r = self.c.post("/login", data={"username": "alice", "password": "password123", "csrf_token": self.csrf()})
+        self.assertIn("has been disabled", r.get_data(as_text=True))
+
+    def test_login_and_registration_are_rate_limited(self):
+        self.register()
+        c = self.app.test_client()
+        tok = self.csrf(c)
+        for _ in range(9):
+            r = c.post("/login", data={"username": "alice", "password": "nope", "csrf_token": tok})
+        self.assertIn("Too many attempts", r.get_data(as_text=True))
+        with mock.patch.object(auth, "REGISTER_LIMIT", 1):
+            self.assertIn("Too many new accounts", self.register("bob", client=c).get_data(as_text=True))
+
+    # more contact behaviour ----------------------------------------------------
+    def add_one(self, **k):
+        self.api("POST", "/api/contacts/bulk", {"text": "7058542189"}, **k)
+        return self.api("GET", "/api/contacts", **k).get_json()["rows"][0]
+
+    def test_repeated_actions_are_logged_once_with_how_it_was_done(self):
+        self.register()
+        url = f"/api/contacts/{self.add_one()['id']}"
+        for _ in range(2):
+            self.api("POST", url + "/message", {"done": True, "via": "whatsapp", "at": "2026-12-15T10:00"})
+            self.api("POST", url + "/final", {"done": True})
+            self.api("POST", url + "/reject", {"rejected": True})
+        items = self.api("GET", url + "/history").get_json()["items"]
+        # The second "final" replaced the rejection, so rejecting again is a new event.
+        self.assertEqual([i["action"] for i in items], ["rejected", "unrejected", "rejected", "final_done", "message_done"])
+        self.assertEqual(items[-1]["detail"], "WhatsApp opened")
+
+    def test_clearing_a_review_keeps_its_history(self):
+        self.register()
+        url = f"/api/contacts/{self.add_one()['id']}"
+        self.api("POST", url + "/review", {"call": 3, "text": "Busy \u0000now", "at": "2026-12-15T10:00"})
+        c = self.api("POST", url + "/review", {"call": 3, "text": ""}).get_json()
+        self.assertEqual((c["contact"]["call3_review"], c["contact"]["call3_at"], c["stats"]["call3"]), (None, None, 0))
+        self.assertEqual([(i["action"], i["detail"]) for i in self.api("GET", url + "/history").get_json()["items"]],
+                         [("call3_cleared", "Busy now"), ("call3", "Busy now")])
+
+    def test_every_stage_filter(self):
+        self.register()
+        nums = [str(7000000000 + i) for i in range(6)]
+        self.api("POST", "/api/contacts/bulk", {"text": "\n".join(nums)})
+        rows = self.api("GET", "/api/contacts").get_json()["rows"]
+        for i, c in enumerate(rows):                # contact i has gone through i steps
+            steps = [("message", {"done": True})] + [("review", {"call": n, "text": "ok", "at": "2026-12-15T10:00"}) for n in (1, 2, 3)]
+            steps.append(("final", {"done": True}))
+            for action, body in steps[:i]:
+                self.api("POST", f"/api/contacts/{c['id']}/{action}", body)
+        found = {st: [r["mobile"][-1] for r in self.api("GET", "/api/contacts?stage=" + st).get_json()["rows"]]
+                 for st in ("message", "followup", "call1", "call2", "call3", "final", "done1", "done2", "done3")}
+        self.assertEqual(found, {"message": ["0"], "followup": list("1234"), "call1": ["1"], "call2": ["2"], "call3": ["3"],
+                                 "final": ["4"], "done1": list("2345"), "done2": list("345"), "done3": list("45")})
+        self.assertEqual([r["mobile"] for r in self.api("GET", "/api/contacts?sort=newest").get_json()["rows"]], nums[::-1])
+
+    def test_simultaneous_adds_never_share_an_id(self):
+        self.register()
+        html = self.c.get("/").get_data(as_text=True)
+        headers = {"X-CSRF-Token": re.search(r'name="csrf-token" content="([^"]+)"', html).group(1),
+                   "Cookie": "calltrack_session=" + self.c.get_cookie("calltrack_session").value}
+        codes = []
+
+        def add(i):       # every thread adds 20 numbers of its own and the same 5 shared ones
+            text = "\n".join(str(8000000000 + i * 100 + n) for n in range(20)) + "\n" + "\n".join(str(9000000000 + n) for n in range(5))
+            codes.append(self.app.test_client(use_cookies=False).post("/api/contacts/bulk", json={"text": text}, headers=headers).status_code)
+        threads = [threading.Thread(target=add, args=(i,)) for i in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(codes, [200] * 8)
+        rows = self.api("GET", "/api/contacts?per_page=200").get_json()["rows"]
+        self.assertEqual(sorted(r["code"] for r in rows), ["CT%03d" % i for i in range(1, 166)])
+
+    # database ------------------------------------------------------------------
+    def test_migrating_again_changes_nothing(self):
+        self.register()
+        self.add_one()
+        self.assertEqual(db.migrate(self.url), [])
+        for f in sorted(db.MIGRATIONS.glob("*.sql")):          # also safe when pasted in by hand
+            self.admin.execute(f.read_text(encoding="utf-8"))
+        self.assertEqual(self.api("GET", "/api/stats").get_json()["total"], 1)
+
+    def test_failed_transaction_saves_nothing(self):
+        self.register()
+        c = self.add_one()
+        with mock.patch("calltrack.api._log", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError), \
+                mock.patch.dict(self.app.config, PROPAGATE_EXCEPTIONS=True):
+            self.api("POST", f"/api/contacts/{c['id']}/message", {"done": True})
+        self.assertEqual(self.api("GET", "/api/contacts").get_json()["rows"], [c])
+
+    def test_constraints(self):
+        self.register("alice")
+        self.register("bob", client=self.app.test_client())
+        self.add_one()
+        review = ("INSERT INTO call_reviews (contact_id, user_id, review_type, review_text, reviewed_at, created_at, updated_at) "
+                  "VALUES (%s, %s, %s, 'x', now(), now(), now())")
+        errors = psycopg.errors
+        for error, statement, params in [
+            (errors.ForeignKeyViolation, review, (999, 1, "FIRST")),
+            (errors.ForeignKeyViolation, review, (1, 2, "FIRST")),                  # Bob's review on Alice's contact
+            (errors.CheckViolation, review, (1, 1, "FOURTH")),
+            (errors.CheckViolation, "UPDATE contacts SET message_status = 'DONE'", ()),   # DONE needs its time
+            (errors.CheckViolation, "UPDATE contacts SET mobile_number = '123'", ()),
+            (errors.UniqueViolation, "INSERT INTO contacts (user_id, contact_code, uid, mobile_number, created_at, updated_at) "
+                                     "VALUES (1, 'CT001', 'x', '9999999999', now(), now())", ()),
+        ]:
+            with self.assertRaises(error):
+                self.admin.execute(statement, params)
+
+    def test_row_level_security_without_the_flask_checks(self):
+        """Even a query that forgets its user_id condition reaches only the signed-in user's rows."""
+        self.register("alice")
+        c = self.add_one()
+        self.api("POST", f"/api/contacts/{c['id']}/review", {"call": 1, "text": "private", "at": "2026-12-15T10:00"})
+        self.register("bob", client=self.app.test_client())
+        tables = ("users", "contacts", "call_reviews", "contact_activity", "contact_overview")
+        with self.app.app_context():
+            count = lambda: [db.query(f"SELECT COUNT(*) AS n FROM {t}", one=True)["n"] for t in tables]
+            self.assertEqual(count(), [0, 0, 0, 0, 0])           # nobody signed in
+            db.set_user(1)
+            self.assertEqual(count(), [1, 1, 1, 1, 1])
+            db.set_user(2)
+            self.assertEqual(count(), [1, 0, 0, 0, 0])           # Bob sees his own account, nothing of Alice's
+            with db.transaction():
+                for statement in ("UPDATE contacts SET mobile_number = '9999999999'", "DELETE FROM contacts",
+                                  "UPDATE call_reviews SET review_text = 'changed'", "DELETE FROM call_reviews"):
+                    self.assertEqual(db.execute(statement), 0)
+            for statement in ("INSERT INTO contact_activity (contact_id, user_id, action_type, occurred_at, created_at) "
+                              "VALUES (1, 1, 'x', now(), now())",
+                              "SELECT password_hash FROM users", "DELETE FROM contact_activity",
+                              "SELECT * FROM calltrack_migrations"):
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege), db.transaction():
+                    db.execute(statement)
+        self.assertEqual(self.api("GET", "/api/contacts").get_json()["rows"][0]["call1_review"], "private")
+
+    def test_identity_does_not_stay_on_the_connection(self):
+        self.register()
+        self.add_one()
+        pool = self.app.extensions["db_pool"]
+        with self.app.app_context():
+            db.set_user(1)
+            db.query("SELECT 1")
+            conn = db._connection()
+        self.assertEqual(conn.info.transaction_status, psycopg.pq.TransactionStatus.IDLE)
+        row = conn.execute("SELECT current_user = session_user AS plain, current_setting('app.user_id', true) AS u").fetchone()
+        self.assertTrue(row["plain"])
+        self.assertIn(row["u"], (None, ""))
+        self.assertEqual(pool.get_stats()["pool_available"], pool.get_stats()["pool_size"])      # all returned
+
+    def test_supabase_public_api_roles_have_no_access(self):
+        for role in ("anon", "authenticated"):
+            if not self.admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+                self.skipTest("this server has no Supabase roles")
+            for table in ("users", "contacts", "call_reviews", "contact_activity", "contact_overview", "calltrack_migrations"):
+                self.assertFalse(self.admin.execute("SELECT has_table_privilege(%s, %s, 'SELECT')", (role, table)).fetchone()[0], table)
+
+    def test_recovers_from_dropped_connections(self):
+        self.register()
+        self.admin.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() "
+                           "AND application_name = 'calltrack'")
+        self.assertEqual(self.c.get("/api/stats").status_code, 200)
+
+    def test_unreachable_database_gives_a_plain_error(self):
+        self.register()
+        with mock.patch.object(self.app.extensions["db_pool"], "getconn", side_effect=psycopg.OperationalError("host=secret")):
+            r = self.c.get("/api/stats")
+        self.assertEqual(r.status_code, 503)
+        self.assertNotIn("secret", r.get_data(as_text=True))
+
+    # PWA -------------------------------------------------------------------------
     def test_pwa_endpoints(self):
         sw = self.c.get("/sw.js")
         self.assertEqual(sw.status_code, 200)

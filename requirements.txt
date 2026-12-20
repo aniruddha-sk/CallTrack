@@ -1,4 +1,9 @@
 Flask>=3.0,<4
-mysql-connector-python>=8.3
-# Production WSGI server (optional; any WSGI server works)
+psycopg[binary,pool]>=3.2,<4
+python-dotenv>=1.0
+# Time zones, for servers that don't ship them
+tzdata
+# Production server (python serve.py)
 waitress>=3.0
+# Alternative production server, Linux only
+gunicorn>=22.0; sys_platform != "win32"

@@ -1,84 +1,73 @@
 import os
-import re
 import secrets
 from datetime import timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from dotenv import load_dotenv
 from flask import Flask, abort, jsonify, request, send_from_directory, session
 
 from . import db
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSET_VERSION = "2.1.0"
+ASSET_VERSION = "3.0.0"
 
 
-def _load_dotenv(path):
-    """Minimal .env reader (KEY=VALUE lines); real environment variables win."""
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        val = val.strip()
-        if val[:1] in ('"', "'") and val[1:].find(val[0]) >= 0:   # quoted: keep everything inside
-            val = val[1:1 + val[1:].find(val[0])]
-        else:                                                    # unquoted: drop " # comment"
-            val = re.split(r"\s+#", val, maxsplit=1)[0].strip()
-        os.environ.setdefault(key.strip(), val)
+def load_env():
+    load_dotenv(ROOT / ".env")          # real environment variables win
 
 
-def _secret_key(instance):
-    if os.environ.get("SECRET_KEY"):
-        return os.environ["SECRET_KEY"]
-    instance.mkdir(parents=True, exist_ok=True)
-    f = instance / "secret_key"
-    if not f.exists():
-        f.write_text(secrets.token_hex(32), encoding="utf-8")
-    return f.read_text(encoding="utf-8").strip()
+def required_env(name):
+    value = os.environ.get(name, "").strip()
+    if not value or value.startswith("YOUR_") or "[YOUR-PASSWORD]" in value:
+        raise db.ConfigError(f"{name} is not set. Add it to .env or to your host's environment "
+                             "variables (see .env.example).")
+    return value
+
+
+def _time_zone(name):
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise db.ConfigError(f"APP_TIMEZONE '{name}' is not a known time zone.") from None
 
 
 def create_app(overrides=None):
-    _load_dotenv(ROOT / ".env")
-    app = Flask(__name__, root_path=str(ROOT), static_folder="static",
-                template_folder="templates", instance_path=str(ROOT / "instance"))
+    load_env()
+    app = Flask(__name__, root_path=str(ROOT), static_folder="static", template_folder="templates")
     env = os.environ
-    # DB_* wins; otherwise fall back to the MYSQL* variables Railway's MySQL service provides.
-    def db_env(name, railway, default):
-        return env.get(name) or env.get(railway) or default
+    overrides = overrides or {}
+    secure_default = "1" if env.get("FLASK_ENV") == "production" else "0"
     app.config.update(
-        SECRET_KEY=_secret_key(Path(app.instance_path)),
-        DB_ENGINE=env.get("DB_ENGINE", "mysql").lower(),
-        DB_HOST=db_env("DB_HOST", "MYSQLHOST", "127.0.0.1"),
-        DB_PORT=int(db_env("DB_PORT", "MYSQLPORT", "3306")),
-        DB_USER=db_env("DB_USER", "MYSQLUSER", "root"),
-        DB_PASSWORD=db_env("DB_PASSWORD", "MYSQLPASSWORD", ""),
-        DB_NAME=db_env("DB_NAME", "MYSQLDATABASE", "calltrack"),
-        DB_POOL_SIZE=int(env.get("DB_POOL_SIZE", "8")),
-        SQLITE_PATH=env.get("SQLITE_PATH", str(Path(app.instance_path) / "calltrack-dev.sqlite3")),
+        SECRET_KEY=overrides.get("SECRET_KEY") or required_env("SECRET_KEY"),
+        DATABASE_URL=overrides.get("DATABASE_URL") or required_env("DATABASE_URL"),
+        DB_POOL_SIZE=int(env.get("DB_POOL_SIZE", "5")),
+        TIME_ZONE=_time_zone(env.get("APP_TIMEZONE", "Asia/Kolkata")),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=env.get("SESSION_COOKIE_SECURE", "0") == "1",
+        SESSION_COOKIE_SECURE=env.get("SESSION_COOKIE_SECURE", secure_default) == "1",
         SESSION_COOKIE_NAME="calltrack_session",
         PERMANENT_SESSION_LIFETIME=timedelta(days=30),
         SEND_FILE_MAX_AGE_DEFAULT=timedelta(days=30),
         MAX_CONTENT_LENGTH=1 * 1024 * 1024,
         ASSET_VERSION=ASSET_VERSION,
     )
-    if overrides:
-        app.config.update(overrides)
-    if app.config["DB_ENGINE"] not in ("mysql", "sqlite"):
-        raise ValueError("DB_ENGINE must be 'mysql' or 'sqlite'")
+    app.config.update(overrides)
 
     # Behind a hosting proxy (Railway, Nginx…): trust one hop for client IP and https.
     if env.get("TRUST_PROXY") == "1" or env.get("RAILWAY_ENVIRONMENT"):
         from werkzeug.middleware.proxy_fix import ProxyFix
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
-    db.init_db(app)
-    app.teardown_appcontext(db.close_conn)
+    db.init_app(app)
+
+    @app.errorhandler(db.Unavailable)
+    def _database_unavailable(exc):
+        app.logger.error("Database unavailable: %s", type(exc).__name__)
+        message = "The database is not reachable right now. Please try again in a moment."
+        if request.path.startswith("/api/"):
+            return jsonify(error=message), 503
+        return message, 503
 
     # ------------------------------------------------------------------ CSRF
     def csrf_token():

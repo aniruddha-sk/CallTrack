@@ -443,10 +443,10 @@
     Promise.resolve().then(fn).catch(function () {}).finally(function () { busy.delete(id); });
   }
 
-  function setMessage(c, done, quiet) {
+  function setMessage(c, done, quiet, via) {
     var prev = c;
     updateRow(Object.assign({}, c, { message_done: done, message_at: done ? localISO().replace("T", " ") : null }));
-    return api("/api/contacts/" + c.id + "/message", { method: "POST", body: { done: done, at: localISO() }, keepalive: true })   // still saved if WhatsApp takes over the screen
+    return api("/api/contacts/" + c.id + "/message", { method: "POST", body: { done: done, at: localISO(), via: via }, keepalive: true })   // still saved if WhatsApp takes over the screen
       .then(function (res) {
         updateRow(res.contact); renderStats(res.stats);
         if (!quiet) {
@@ -497,13 +497,13 @@
   }
 
   // Copy and WhatsApp both count as messaging the contact.
-  function markMessaged(id, text, after) {
+  function markMessaged(id, via, text, after) {
     after = after || function () {};
     var c = rowsById.get(id);
     if (!c) return;
     if (c.message_done) { after(id); CT.toast(text, { kind: "success" }); return; }
     guard(id, function () {
-      return setMessage(c, true, true).then(function (fresh) {
+      return setMessage(c, true, true, via).then(function (fresh) {
         after(id);
         CT.toast(text + " · message marked done", {
           kind: "success",
@@ -528,7 +528,7 @@
     if (act === "toggle") {
       setBar(openId === id ? null : id);
     } else if (act === "copy") {
-      copyText(c.mobile).then(function () { markMessaged(id, "Copied " + fmtMobile(c.mobile), showCopied); },
+      copyText(c.mobile).then(function () { markMessaged(id, "copy", "Copied " + fmtMobile(c.mobile), showCopied); },
         function () { CT.toast("Couldn't access the clipboard. Number: " + c.mobile, { kind: "error", duration: 6000 }); });
     } else if (act === "whatsapp") {
       if (!/^[6-9]\d{9}$/.test(c.mobile)) {
@@ -537,7 +537,7 @@
         return;
       }
       // The link itself opens the chat; update the row only after the browser has followed it.
-      setTimeout(function () { markMessaged(id, "WhatsApp opened for " + fmtMobile(c.mobile)); }, 0);
+      setTimeout(function () { markMessaged(id, "whatsapp", "WhatsApp opened for " + fmtMobile(c.mobile)); }, 0);
     } else if (act === "msg") {
       guard(id, function () { return setMessage(c, !c.message_done).catch(function () {}); });
     } else if (act === "final") {

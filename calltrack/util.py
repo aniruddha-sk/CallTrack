@@ -1,11 +1,19 @@
 import re
 from datetime import date, datetime, timedelta
 
+from flask import current_app
+
 FMT = "%Y-%m-%d %H:%M:%S"
 
 
 def now_str():
-    return datetime.now().strftime(FMT)
+    """Current wall-clock time in the app's time zone, whatever zone the server runs in."""
+    return datetime.now(current_app.config["TIME_ZONE"]).strftime(FMT)
+
+
+def clean_text(value):
+    """Drop what PostgreSQL text cannot hold (NUL characters, broken emoji halves)."""
+    return value.encode("utf-8", "ignore").decode("utf-8").replace("\x00", "").strip()
 
 
 def parse_client_dt(value):
