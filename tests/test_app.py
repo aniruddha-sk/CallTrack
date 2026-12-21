@@ -542,6 +542,13 @@ class AppTest(unittest.TestCase):
         self.assertEqual(r.status_code, 503)
         self.assertNotIn("secret", r.get_data(as_text=True))
 
+    def test_health_needs_no_login_or_database(self):
+        with mock.patch.object(self.app.extensions["db_pool"], "getconn", side_effect=psycopg.OperationalError("down")):
+            r = self.c.get("/health")
+            self.assertEqual((r.status_code, r.get_json()), (200, {"status": "ok"}))
+            self.assertEqual(self.c.get("/healthz").status_code, 503)
+        self.assertEqual(self.c.get("/healthz").status_code, 200)
+
     # PWA -------------------------------------------------------------------------
     def test_pwa_endpoints(self):
         sw = self.c.get("/sw.js")

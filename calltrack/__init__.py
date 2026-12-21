@@ -124,6 +124,11 @@ def create_app(overrides=None):
     def favicon():
         return send_from_directory(Path(app.static_folder) / "icons", "favicon.ico")
 
+    @app.get("/health")
+    def health():
+        """The app is running. Doesn't touch the database, so it is cheap to call often."""
+        return jsonify(status="ok")
+
     @app.get("/healthz")
     def healthz():
         db.query("SELECT 1 AS ok")

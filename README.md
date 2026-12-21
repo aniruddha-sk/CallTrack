@@ -66,7 +66,7 @@ MySQL is only read, never changed. Usernames, passwords, CT IDs, reviews, dates 
 - [ ] In Railway create a service from the repository.
 - [ ] Add the variables `DATABASE_URL`, `SECRET_KEY` and `FLASK_ENV=production`. Remove any old `MYSQL*` / `DB_*` variables.
 - [ ] Generate a domain. HTTPS is automatic; installing the PWA needs it.
-- [ ] Open `/healthz`: it should answer `{"ok":true}`.
+- [ ] Open `/healthz`: it should answer `{"ok":true}`, which also proves the database works. (`/health` only says the app is running, for uptime monitors.)
 - [ ] Once your data is confirmed in Supabase, delete the old MySQL service if there was one.
 
 On another Linux host you can use Gunicorn:
