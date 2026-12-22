@@ -92,7 +92,7 @@ python -m unittest discover -s tests -v
 | Table | |
 | --- | --- |
 | `users` | Accounts. `contact_seq` is the last CT number given out. |
-| `contacts` | One row per number: CT ID, message, resume, final and rejected status with their times. |
+| `contacts` | One row per number: CT ID, candidate name, message, resume, final and rejected status with their times. |
 | `call_reviews` | The current first, second and third review of each contact. |
 | `contact_activity` | Everything that ever happened to a contact, including earlier review texts. |
 | `message_templates` | Each user's default WhatsApp messages. |
@@ -118,8 +118,9 @@ python -m unittest discover -s tests -v
 - **Accept (Final Done):** toggle per row; it is reversible.
 - **Action bar:** on phones and small tablets (up to 900px) each row has one button, frozen at the right edge, that opens all of that contact's actions underneath it. One bar is open at a time. Wider screens show the buttons in the Actions column.
 - **Reject:** marks a contact REJECTED after a confirmation and highlights its row in light red. Nothing is deleted: **Restore** brings back the exact previous status, and **Accept** moves it straight to Final Done. The Final status filter can show only rejected contacts or exclude them. Rejected contacts don't count as Final Done or open follow-ups.
-- **Search and filters:** search by number or ID. Filter by message status, resume status, final status (including rejected / exclude rejected), stage (needs message, pending follow-ups, needs 1st/2nd/3rd call, awaiting final, call completed) and a date or date range (quick picks: today, yesterday, this week, this month, last 7/30 days). The date applies to any activity or to one specific event, including resume received. With a date set, a strip shows what happened that day, and matching cells are highlighted. Filters combine, and they live in the URL.
-- **Stat cards:** these double as one-click filters. They include resumes received, pending, received today and this month.
+- **Candidate name:** optional, in its own column (and the action bar on phones). Click it to add, change or remove the name. Changes are kept in the history.
+- **Search and filters:** search by number, ID or candidate name (any part of it, any letter case). Filter by message status, resume status, final status (including rejected / exclude rejected), stage (needs message, pending follow-ups, needs 1st/2nd/3rd call, awaiting final, call completed) and a date or date range (quick picks: today, yesterday, last 7/30 days). The date applies to any activity or to one specific event, including resume received. With a date set, a strip shows what happened that day, and matching cells are highlighted. Filters combine, and they live in the URL.
+- **Stat cards:** these double as one-click filters. They include resumes received and resume pending.
 - **Sorting:** custom order, newest/oldest added, resume date newest/oldest, resume pending first or done first.
 - **Shuffle:** randomises the saved order of all contacts. IDs, statuses and reviews are untouched.
 - **Pagination:** 25/50/100/200 rows per page. Indexed columns keep thousands of rows fast.

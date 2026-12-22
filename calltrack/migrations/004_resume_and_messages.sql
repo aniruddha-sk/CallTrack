@@ -15,7 +15,13 @@ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS ix_contacts_resume ON contacts (user_id, resume_received_at);
 
--- New columns can only be added at the end of an existing view.
+-- New columns can only be added at the end of an existing view. Only when this column is missing,
+-- so re-running this file after a later one cannot remove that file's columns.
+DO $view$
+BEGIN
+    IF NOT EXISTS (SELECT FROM information_schema.columns
+                   WHERE table_schema = 'public' AND table_name = 'contact_overview' AND column_name = 'resume_status') THEN
+        EXECUTE $sql$
 CREATE OR REPLACE VIEW contact_overview WITH (security_invoker = true) AS
 SELECT c.id, c.user_id, c.contact_code, c.uid, c.mobile_number, c.sort_order,
        c.message_status, c.message_completed_at,
@@ -27,7 +33,10 @@ SELECT c.id, c.user_id, c.contact_code, c.uid, c.mobile_number, c.sort_order,
 FROM contacts c
 LEFT JOIN call_reviews r1 ON r1.contact_id = c.id AND r1.user_id = c.user_id AND r1.review_type = 'FIRST'
 LEFT JOIN call_reviews r2 ON r2.contact_id = c.id AND r2.user_id = c.user_id AND r2.review_type = 'SECOND'
-LEFT JOIN call_reviews r3 ON r3.contact_id = c.id AND r3.user_id = c.user_id AND r3.review_type = 'THIRD';
+LEFT JOIN call_reviews r3 ON r3.contact_id = c.id AND r3.user_id = c.user_id AND r3.review_type = 'THIRD'
+        $sql$;
+    END IF;
+END $view$;
 
 -- Message templates for WhatsApp. One user never sees another's.
 CREATE TABLE IF NOT EXISTS message_templates (

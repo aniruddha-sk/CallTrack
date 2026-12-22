@@ -142,7 +142,6 @@
     $$(".stat", el.stats).forEach(function (card) {
       var f = card.dataset.filter, active;
       if (f === "all") active = !state.msg && !state.resume && !state.final && !state.stage && !state.from && !state.q;
-      else if (f.indexOf("rdate:") === 0) active = state.field === "resume" && quickMatches(f.slice(6));
       else { var kv = f.split(":"); active = state[kv[0]] === kv[1]; }
       card.classList.toggle("is-active", !!active);
     });
@@ -152,10 +151,7 @@
     if (!card) return;
     var f = card.dataset.filter;
     if (f === "all") { FILTER_KEYS.forEach(function (k) { state[k] = DEFAULTS[k]; }); state.field = "any"; state.q = ""; el.search.value = ""; }
-    else if (f.indexOf("rdate:") === 0) {       // resumes received today / this month
-      if (card.classList.contains("is-active")) { state.from = state.to = ""; state.field = "any"; }
-      else { var range = quickRange(f.slice(6)); state.from = range[0]; state.to = range[1]; state.field = "resume"; }
-    } else {
+    else {
       var kv = f.split(":");
       var turnOff = state[kv[0]] === kv[1];
       state.msg = state.resume = state.final = state.stage = "";
@@ -197,6 +193,8 @@
       '<td class="c-mobile"><span class="mobile-cell"><span class="mobile-num">' + fmtMobile(c.mobile) + "</span>" +
         '<button type="button" class="btn-icon copy-btn" data-act="copy" aria-label="Copy number" title="Copy number' + (mDone ? "" : " and mark message done") + '">' +
         '<svg class="i i-sm"><use href="#i-copy"/></svg></button></span></td>' +
+      '<td class="c-name"><button type="button" class="review-btn name-btn' + (c.name ? "" : " is-empty") + '" data-act="name" aria-label="Candidate name' +
+        (c.name ? ": " + esc(c.name) : "") + '" title="' + (c.name ? esc(c.name) + " · click to edit" : "Add the candidate's name") + '"><span>' + (c.name ? esc(c.name) : "Add name") + "</span></button></td>" +
       '<td class="c-msg' + hitClass("message", c.message_at) + '"><button type="button" class="badge' + (mDone ? " badge-done" : "") + '" data-act="msg" ' +
         'aria-pressed="' + mDone + '" title="' + (mDone ? "Messaged " + esc(fmtFull(c.message_at)) + " · click to undo" : "Click to mark as messaged") + '">' + (mDone ? "DONE" : "UNDONE") + "</button>" +
         (mDone && c.message_at ? ' <span class="sub">' + fmtDay(parseDT(c.message_at)) + "</span>" : "") + "</td>" +
@@ -220,6 +218,7 @@
     var fDone = c.final_done && !c.rejected;
     return [
       { act: "copy", icon: "i-copy", label: "Copy number" },
+      { act: "name", icon: "i-user", label: c.name ? "Edit name" : "Add name", title: "Candidate name", barOnly: true },
       // On wide screens the Resume Status column has its own button, so this one is only in the bar.
       { act: "resume", icon: c.resume_done ? "i-undo" : "i-file", label: c.resume_done ? "Undo resume" : "Got resume",
         title: c.resume_done ? "Set the resume back to pending" : "Mark the resume as received", barOnly: true },
@@ -245,8 +244,8 @@
   /* Expandable action bar: one extra row under the contact, at most one open at a time. */
   var openId = null;
   function barHTML(c) {
-    return '<tr class="bar-row' + (c.rejected ? " is-rejected" : "") + '" data-id="' + c.id + '"><td colspan="13"><div class="bar" role="group" aria-label="Actions for ' + fmtMobile(c.mobile) + '">' +
-      '<div class="bar-title"><b>' + fmtMobile(c.mobile) + "</b> " + esc(c.code) + "</div>" +
+    return '<tr class="bar-row' + (c.rejected ? " is-rejected" : "") + '" data-id="' + c.id + '"><td colspan="14"><div class="bar" role="group" aria-label="Actions for ' + fmtMobile(c.mobile) + '">' +
+      '<div class="bar-title"><b>' + fmtMobile(c.mobile) + "</b> " + esc(c.code) + (c.name ? ' · <b class="bar-name">' + esc(c.name) + "</b>" : "") + "</div>" +
       '<div class="bar-actions">' + actionList(c).map(function (a) {
         return actionTag(a, "bar-btn", '<svg class="i"><use href="#' + a.icon + '"/></svg><span>' + a.label + "</span>");
       }).join("") + "</div></div></td></tr>";
@@ -285,12 +284,12 @@
     }
   }
   function showLoading() {
-    el.rows.innerHTML = '<tr class="loading"><td colspan="13">Loading contacts…</td></tr>';
+    el.rows.innerHTML = '<tr class="loading"><td colspan="14">Loading contacts…</td></tr>';
   }
   function emptyState(filtered) {
     el.empty.hidden = false;
     el.empty.innerHTML = filtered
-      ? "<h3>No contacts match</h3><p>Try a different number or ID, or loosen the filters.</p>" +
+      ? "<h3>No contacts match</h3><p>Try a different name, number or ID, or loosen the filters.</p>" +
         '<button class="btn" type="button" data-empty="clear">Clear filters</button>'
       : "<h3>No numbers yet</h3><p>Paste a list of mobile numbers and CallTrack will give each one its own permanent ID.</p>" +
         '<button class="btn btn-primary" type="button" data-empty="add">Add numbers</button>';
@@ -418,8 +417,6 @@
     if (key === "yesterday") { from.setDate(t.getDate() - 1); to = new Date(from); }
     if (key === "7d") from.setDate(t.getDate() - 6);
     if (key === "30d") from.setDate(t.getDate() - 29);
-    if (key === "week") from.setDate(t.getDate() - (t.getDay() + 6) % 7);      // weeks start on Monday
-    if (key === "month") from.setDate(1);
     return [dayISO(from), key === "today" || key === "yesterday" ? "" : dayISO(to)];
   }
   function quickMatches(key) { var r = quickRange(key); return state.from === r[0] && state.to === r[1]; }
@@ -564,6 +561,8 @@
       if (saved.length) { e.preventDefault(); openPicker(btn, c, saved); return; }
       // The link itself opens the chat; update the row only after the browser has followed it.
       setTimeout(function () { markMessaged(id, "whatsapp", "WhatsApp opened for " + fmtMobile(c.mobile)); }, 0);
+    } else if (act === "name") {
+      openName(c);
     } else if (act === "resume") {
       guard(id, function () { return setResume(c, !c.resume_done); });
     } else if (act === "msg") {
@@ -763,6 +762,31 @@
       });
   });
 
+  /* ================================================================ candidate name */
+  var nameModal = $("#nameModal"), nameInput = $("#nameInput"), nameSave = $("#nameSave"), nameContact = null;
+  function openName(c) {
+    nameContact = c;
+    $("#nameMeta").textContent = fmtMobile(c.mobile) + " · " + c.code + (c.resume_done ? " · resume received" : "");
+    nameInput.value = c.name || "";
+    CT.openModal(nameModal);
+    setTimeout(function () { nameInput.focus(); nameInput.select(); }, 60);
+  }
+  $("#nameForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (nameSave.disabled || !nameContact) return;
+    var c = nameContact, name = nameInput.value.replace(/\s+/g, " ").trim();
+    if (name === (c.name || "")) { CT.closeModal(nameModal); return; }
+    nameSave.disabled = true;
+    api("/api/contacts/" + c.id + "/name", { method: "POST", body: { name: name || null } })
+      .then(function (res) {
+        updateRow(res.contact);
+        CT.closeModal(nameModal);
+        CT.toast(name ? "Name saved · " + res.contact.name : "Name removed", { kind: "success" });
+      })
+      .catch(function (err) { CT.toast(err.message, { kind: "error" }); })
+      .finally(function () { nameSave.disabled = false; });
+  });
+
   /* ================================================================ history modal */
   var ACTION_LABELS = {
     message_done: "Message done",
@@ -778,6 +802,8 @@
     rejected: "Rejected",
     unrejected: "Rejection removed",
     resume_done: "Resume received",
+    name_set: "Candidate name saved",
+    name_cleared: "Candidate name removed",
     resume_pending: "Resume set back to pending"
   };
   function timelineItem(it) {
@@ -786,7 +812,7 @@
   }
   var historyModal = $("#historyModal");
   function openHistory(c) {
-    $("#historyMeta").textContent = fmtMobile(c.mobile) + " · " + c.code + " · added " + fmtFull(c.created_at);
+    $("#historyMeta").textContent = fmtMobile(c.mobile) + " · " + c.code + (c.name ? " · " + c.name : "") + " · added " + fmtFull(c.created_at);
     var list = $("#historyList");
     list.innerHTML = '<li class="timeline-empty">Loading…</li>';
     CT.openModal(historyModal);

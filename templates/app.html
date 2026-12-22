@@ -13,7 +13,7 @@
 
   <label class="search" for="searchInput">
     <svg class="i"><use href="#i-search"/></svg>
-    <input id="searchInput" type="search" placeholder="Search mobile number or unique ID" autocomplete="off"
+    <input id="searchInput" type="search" placeholder="Search name, mobile number or ID" autocomplete="off"
            inputmode="search" spellcheck="false" aria-label="Search contacts">
     <kbd class="search-kbd">/</kbd>
   </label>
@@ -66,8 +66,6 @@
       ("rejected", "Rejected",              "final:rejected"),
       ("resume_done",    "Resumes Received",   "resume:done"),
       ("resume_pending", "Resume Pending",     "resume:pending"),
-      ("resume_today",   "Resumes Today",      "rdate:today"),
-      ("resume_month",   "Resumes This Month", "rdate:month"),
     ] %}
     <button class="stat" type="button" data-stat="{{ key }}" data-filter="{{ filt }}" title="{{ label }}: filter the table">
       <span class="stat-label">{{ label }}</span>
@@ -155,8 +153,6 @@
           <div class="quick">
             <button type="button" class="pill" data-quick="today">Today</button>
             <button type="button" class="pill" data-quick="yesterday">Yesterday</button>
-            <button type="button" class="pill" data-quick="week">This week</button>
-            <button type="button" class="pill" data-quick="month">This month</button>
             <button type="button" class="pill" data-quick="7d">Last 7 days</button>
             <button type="button" class="pill" data-quick="30d">Last 30 days</button>
           </div>
@@ -174,6 +170,7 @@
             <th class="c-sn">Se. No.</th>
             <th class="c-uid">Unique ID</th>
             <th class="c-mobile">Mobile Number</th>
+            <th class="c-name">Candidate Name</th>
             <th class="c-msg">Message Status</th>
             <th class="c-resume">Resume Status</th>
             <th class="c-review">First Call Review</th>
@@ -282,6 +279,25 @@
     </header>
     <div class="modal-body"><ol class="timeline" id="historyList"></ol></div>
   </div>
+</dialog>
+
+<!-- Candidate name -->
+<dialog class="modal modal-sm" id="nameModal" aria-labelledby="nameTitle">
+  <form class="modal-card" method="dialog" id="nameForm">
+    <header class="modal-head">
+      <div><h3 id="nameTitle">Candidate name</h3><p class="muted" id="nameMeta"></p></div>
+      <button class="btn-icon" type="button" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <label class="field-label" for="nameInput">Full name</label>
+      <input class="input" id="nameInput" maxlength="100" autocomplete="off" autocapitalize="words" spellcheck="false" placeholder="e.g. Rahul Patil">
+      <p class="hint">Optional. Leave it empty to remove the name.</p>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn" type="button" data-close>Cancel</button>
+      <button class="btn btn-primary" type="submit" id="nameSave">Save name</button>
+    </footer>
+  </form>
 </dialog>
 
 <!-- Default WhatsApp messages -->

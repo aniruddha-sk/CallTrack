@@ -1,9 +1,7 @@
 import re
 import secrets
 
-from datetime import datetime
-
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, jsonify, request
 
 from . import db
 from .auth import current_user, login_required
@@ -14,7 +12,7 @@ bp = Blueprint("api", __name__, url_prefix="/api")
 
 COLUMNS = ("id, uid, contact_code, mobile_number, message_status, message_completed_at, "
            "call1_review, call1_at, call2_review, call2_at, call3_review, call3_at, "
-           "final_status, final_completed_at, is_rejected, rejected_at, created_at, resume_status, resume_received_at")
+           "final_status, final_completed_at, is_rejected, rejected_at, created_at, resume_status, resume_received_at, candidate_name")
 DATE_FIELDS = {
     "created": "created_at", "message": "message_completed_at", "call1": "call1_at",
     "call2": "call2_at", "call3": "call3_at", "final": "final_completed_at",
@@ -50,7 +48,7 @@ SORTS = {
     "resume_pending": "resume_status DESC, sort_order ASC, id ASC",      # 'PENDING' sorts after 'DONE'
     "resume_done": "resume_status ASC, sort_order ASC, id ASC",
 }
-MAX_TITLE, MAX_TEMPLATE = 80, 2000
+MAX_TITLE, MAX_TEMPLATE, MAX_NAME = 80, 2000, 100
 MESSAGE_VIA = {"copy": "Number copied", "whatsapp": "WhatsApp opened"}      # shown in the history
 UID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # Crockford base32 (no I, L, O, U)
 MAX_REVIEW = 1000
@@ -84,13 +82,11 @@ def _serialize(r):
         "rejected": r["is_rejected"], "rejected_at": dt_out(r["rejected_at"]),
         "created_at": dt_out(r["created_at"]),
         "resume_done": r["resume_status"] == "DONE", "resume_at": dt_out(r["resume_received_at"]),
+        "name": r["candidate_name"],
     }
 
 
 def _stats(user_id):
-    today = datetime.now(current_app.config["TIME_ZONE"]).date()
-    month = today.replace(day=1)
-    day, next_day = day_range(today, today)
     return db.query(
         f"""SELECT * FROM
               (SELECT COUNT(*) AS total,
@@ -101,15 +97,13 @@ def _stats(user_id):
                       COUNT(*) FILTER (WHERE {STAGES["message"]}) AS to_message,
                       COUNT(*) FILTER (WHERE {STAGES["followup"]}) AS followups,
                       COUNT(*) FILTER (WHERE resume_status = 'DONE') AS resume_done,
-                      COUNT(*) FILTER (WHERE resume_status = 'PENDING') AS resume_pending,
-                      COUNT(*) FILTER (WHERE resume_received_at >= %s AND resume_received_at < %s) AS resume_today,
-                      COUNT(*) FILTER (WHERE resume_received_at >= %s AND resume_received_at < %s) AS resume_month
+                      COUNT(*) FILTER (WHERE resume_status = 'PENDING') AS resume_pending
                FROM contacts WHERE user_id = %s) c,
               (SELECT COUNT(*) FILTER (WHERE review_type = 'FIRST') AS call1,
                       COUNT(*) FILTER (WHERE review_type = 'SECOND') AS call2,
                       COUNT(*) FILTER (WHERE review_type = 'THIRD') AS call3
                FROM call_reviews WHERE user_id = %s) r""",
-        (day, next_day, month.strftime("%Y-%m-%d 00:00:00"), next_day, user_id, user_id), one=True)
+        (user_id, user_id), one=True)
 
 
 def _get_contact(user_id, cid):
@@ -154,6 +148,10 @@ def list_contacts():
         elif digits and not re.search(r"[A-Za-z]", q):  # part of a mobile number, or an ID number
             where.append("(mobile_number LIKE %s OR contact_code = %s)")
             params += ["%" + digits + "%", _code(int(digits)) if len(digits) < 10 else ""]
+        elif re.search(r"[^\W\d_]", q) and not digits:   # letters: part of the candidate's name
+            where.append("candidate_name ILIKE %s")
+            words = " ".join(q.split())
+            params.append("%" + words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
         else:
             where.append("false")
 
@@ -322,6 +320,28 @@ def set_resume(cid):
                       "WHERE id = %s AND user_id = %s AND resume_status <> %s",
                       (status, at if done else None, now_str(), cid, uid, status)):
             _log(uid, cid, "resume_done" if done else "resume_pending", None, at)
+    return _mutation_response(uid, cid)
+
+
+@bp.post("/contacts/<int:cid>/name")
+@login_required
+def set_name(cid):
+    uid = current_user()["id"]
+    c = _get_contact(uid, cid)
+    if not c:
+        return _err("Contact not found.", 404)
+    name = _body().get("name")
+    if name is not None and not isinstance(name, str):
+        return _err("Invalid name.")
+    name = " ".join(clean_text(name or "").split()) or None
+    if name and len(name) > MAX_NAME:
+        return _err(f"The name can be at most {MAX_NAME} characters.")
+    now = now_str()
+    with db.transaction():
+        if db.execute("UPDATE contacts SET candidate_name = %s, updated_at = %s "
+                      "WHERE id = %s AND user_id = %s AND candidate_name IS DISTINCT FROM %s",
+                      (name, now, cid, uid, name)):
+            _log(uid, cid, "name_set" if name else "name_cleared", name or c["candidate_name"], now)
     return _mutation_response(uid, cid)
 
 

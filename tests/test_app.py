@@ -670,13 +670,67 @@ class AppTest(unittest.TestCase):
         self.assertEqual(sorted(order("resume_pending")[:2]), ["3", "4"])
         self.assertEqual(sorted(order("resume_done")[:3]), ["0", "1", "2"])
         stats = self.api("GET", "/api/stats").get_json()
-        self.assertEqual((stats["resume_done"], stats["resume_pending"], stats["resume_today"]), (3, 2, 1))
-        self.assertEqual(stats["resume_month"], 1 + (when["1"].month == now.month))
+        self.assertEqual((stats["resume_done"], stats["resume_pending"]), (3, 2))
         codes = {r["mobile"]: r["code"] for r in self.api("GET", "/api/contacts?sort=resume_done").get_json()["rows"]}
         self.api("POST", "/api/contacts/shuffle", {})
         after = {r["mobile"]: (r["code"], r["resume_at"]) for r in self.api("GET", "/api/contacts").get_json()["rows"]}
         self.assertEqual({m: v[0] for m, v in after.items()}, codes)                # IDs and dates survive shuffle
         self.assertEqual(after["7000000002"][1], "2026-01-15 10:00:00")
+
+    # candidate name ---------------------------------------------------------------
+    def test_candidate_name_add_edit_clear(self):
+        self.register()
+        c = self.add_one()
+        self.assertIsNone(c["name"])
+        url = f"/api/contacts/{c['id']}/name"
+        self.assertEqual(self.api("POST", url, {"name": "  rahul   Patil "}).get_json()["contact"]["name"], "rahul Patil")
+        r = self.api("POST", url, {"name": "Rahul Patil"}).get_json()
+        self.assertEqual(r["contact"]["name"], "Rahul Patil")
+        self.assertEqual((r["contact"]["message_done"], r["contact"]["final_done"]), (False, False))   # nothing else changes
+        self.api("POST", url, {"name": "Rahul Patil"})                                                # same name: not logged again
+        self.assertIsNone(self.api("POST", url, {"name": "  "}).get_json()["contact"]["name"])
+        hist = [(h["action"], h["detail"]) for h in self.api("GET", f"/api/contacts/{c['id']}/history").get_json()["items"]]
+        self.assertEqual(hist, [("name_cleared", "Rahul Patil"), ("name_set", "Rahul Patil"), ("name_set", "rahul Patil")])
+        for bad in ({"name": "x" * 101}, {"name": 5}, {"name": ["a"]}):
+            self.assertEqual(self.api("POST", url, bad).status_code, 400)
+        self.assertEqual(self.api("POST", url, {"name": "Bob's"}, client=self.other_user()).status_code, 404)
+
+    def test_search_by_name_with_other_filters(self):
+        self.register()
+        self.api("POST", "/api/contacts/bulk", {"text": "9876543210\n9876543211\n9876543212\n9876543213"})
+        rows = {r["mobile"]: r for r in self.api("GET", "/api/contacts").get_json()["rows"]}
+        for mobile, name in (("9876543210", "Rahul Patil"), ("9876543211", "Priya Shah"), ("9876543213", "Rahul_100% Ok")):
+            self.api("POST", f"/api/contacts/{rows[mobile]['id']}/name", {"name": name})
+        self.api("POST", f"/api/contacts/{rows['9876543210']['id']}/resume", {"done": True})
+        found = lambda qs: sorted(r["name"] or "" for r in self.api("GET", "/api/contacts?" + qs).get_json()["rows"])
+        for q in ("Rahul%20Patil", "rahul", "PATIL", "atil", "rahul%20%20patil"):
+            self.assertEqual(found("q=" + q)[:1], ["Rahul Patil"], q)
+        self.assertEqual(found("q=Rahul"), ["Rahul Patil", "Rahul_100% Ok"])
+        self.assertEqual(found("q=Priya"), ["Priya Shah"])
+        self.assertEqual(found("q=shah%20priya"), [])
+        self.assertEqual(found("q=_"), [])                                  # wildcards are literal text
+        self.assertEqual(found("q=100%25"), [])                             # mixed letters and digits: no match
+        self.assertEqual(found("q=Rahul&resume=done"), ["Rahul Patil"])
+        self.assertEqual(found("q=Rahul&resume=pending"), ["Rahul_100% Ok"])
+        self.assertEqual(found("q=Rahul&final=rejected"), [])
+        self.assertEqual(found("q=9876543211"), ["Priya Shah"])              # numbers and IDs still work
+        self.assertEqual(found("q=" + rows["9876543211"]["code"]), ["Priya Shah"])
+        bob = self.other_user()
+        self.assertEqual(self.api("GET", "/api/contacts?q=Rahul", client=bob).get_json()["total"], 0)
+
+    def test_name_survives_sorting_and_shuffle(self):
+        self.register()
+        self.api("POST", "/api/contacts/bulk", {"text": "\n".join(str(7000000000 + i) for i in range(30))})
+        rows = self.api("GET", "/api/contacts").get_json()["rows"]
+        for i, c in enumerate(rows[:10]):
+            self.api("POST", f"/api/contacts/{c['id']}/name", {"name": f"Person {chr(65 + i)}"})
+        before = {c["id"]: (c["code"], c["mobile"]) for c in rows}
+        names = {c["id"]: f"Person {chr(65 + i)}" for i, c in enumerate(rows[:10])}
+        self.api("POST", "/api/contacts/shuffle", {})
+        for sort in ("custom", "newest", "oldest", "resume_done"):
+            after = self.api("GET", "/api/contacts?per_page=50&sort=" + sort).get_json()["rows"]
+            self.assertEqual({c["id"]: (c["code"], c["mobile"]) for c in after}, before)
+            self.assertEqual({c["id"]: c["name"] for c in after if c["name"]}, names)
 
     def test_upgrade_gives_existing_contacts_pending_resume(self):
         name = "calltrack_upgrade_" + secrets.token_hex(3)
@@ -684,15 +738,16 @@ class AppTest(unittest.TestCase):
         try:
             with psycopg.connect(make_conninfo(SERVER, dbname=name), autocommit=True) as conn:
                 files = sorted(db.MIGRATIONS.glob("*.sql"))
-                for f in files[:3]:
+                for f in files[:3]:                                # the database as it was before resumes
                     conn.execute(f.read_text(encoding="utf-8"))
                 conn.execute("INSERT INTO users (username, password_hash, created_at, updated_at) VALUES ('old', 'x', now(), now())")
                 conn.execute("INSERT INTO contacts (user_id, contact_code, uid, mobile_number, created_at, updated_at) "
                              "VALUES (1, 'CT001', 'CT-OLD', '7058542189', now(), now())")
-                for _ in range(2):                                 # the new file, twice
-                    conn.execute(files[3].read_text(encoding="utf-8"))
-                self.assertEqual(conn.execute("SELECT contact_code, resume_status, resume_received_at FROM contact_overview").fetchall(),
-                                 [("CT001", "PENDING", None)])
+                for _ in range(2):                                 # every newer file, twice
+                    for f in files[3:]:
+                        conn.execute(f.read_text(encoding="utf-8"))
+                self.assertEqual(conn.execute("SELECT contact_code, resume_status, resume_received_at, candidate_name "
+                                              "FROM contact_overview").fetchall(), [("CT001", "PENDING", None, None)])
         finally:
             self.admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
 
