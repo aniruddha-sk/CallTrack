@@ -488,17 +488,19 @@ class AppTest(unittest.TestCase):
         c = self.add_one()
         self.api("POST", f"/api/contacts/{c['id']}/review", {"call": 1, "text": "private", "at": "2026-12-15T10:00"})
         self.register("bob", client=self.app.test_client())
-        tables = ("users", "contacts", "call_reviews", "contact_activity", "contact_overview")
+        self.api("POST", "/api/templates", {"title": "Hi", "content": "Hii"})
+        tables = ("users", "contacts", "call_reviews", "contact_activity", "contact_overview", "message_templates")
         with self.app.app_context():
             count = lambda: [db.query(f"SELECT COUNT(*) AS n FROM {t}", one=True)["n"] for t in tables]
-            self.assertEqual(count(), [0, 0, 0, 0, 0])           # nobody signed in
+            self.assertEqual(count(), [0, 0, 0, 0, 0, 0])        # nobody signed in
             db.set_user(1)
-            self.assertEqual(count(), [1, 1, 1, 1, 1])
+            self.assertEqual(count(), [1, 1, 1, 1, 1, 1])
             db.set_user(2)
-            self.assertEqual(count(), [1, 0, 0, 0, 0])           # Bob sees his own account, nothing of Alice's
+            self.assertEqual(count(), [1, 0, 0, 0, 0, 0])        # Bob sees his own account, nothing of Alice's
             with db.transaction():
                 for statement in ("UPDATE contacts SET mobile_number = '9999999999'", "DELETE FROM contacts",
-                                  "UPDATE call_reviews SET review_text = 'changed'", "DELETE FROM call_reviews"):
+                                  "UPDATE call_reviews SET review_text = 'changed'", "DELETE FROM call_reviews",
+                                  "UPDATE message_templates SET title = 'x'", "DELETE FROM message_templates"):
                     self.assertEqual(db.execute(statement), 0)
             for statement in ("INSERT INTO contact_activity (contact_id, user_id, action_type, occurred_at, created_at) "
                               "VALUES (1, 1, 'x', now(), now())",
@@ -526,7 +528,8 @@ class AppTest(unittest.TestCase):
         for role in ("anon", "authenticated"):
             if not self.admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
                 self.skipTest("this server has no Supabase roles")
-            for table in ("users", "contacts", "call_reviews", "contact_activity", "contact_overview", "calltrack_migrations"):
+            for table in ("users", "contacts", "call_reviews", "contact_activity", "contact_overview", "calltrack_migrations",
+                          "message_templates"):
                 self.assertFalse(self.admin.execute("SELECT has_table_privilege(%s, %s, 'SELECT')", (role, table)).fetchone()[0], table)
 
     def test_recovers_from_dropped_connections(self):
@@ -548,6 +551,150 @@ class AppTest(unittest.TestCase):
             self.assertEqual((r.status_code, r.get_json()), (200, {"status": "ok"}))
             self.assertEqual(self.c.get("/healthz").status_code, 503)
         self.assertEqual(self.c.get("/healthz").status_code, 200)
+
+    # default WhatsApp messages -------------------------------------------------
+    def test_default_messages_add_edit_toggle_delete(self):
+        self.register()
+        add = lambda body: self.api("POST", "/api/templates", body)
+        self.assertEqual(add({"title": "Initial greeting", "content": "Hii"}).status_code, 201)
+        items = add({"title": "Resume request", "content": "  Please share your updated resume.\nThanks  "}).get_json()["items"]
+        self.assertEqual([(t["title"], t["content"], t["active"]) for t in items],
+                         [("Initial greeting", "Hii", True), ("Resume request", "Please share your updated resume.\nThanks", True)])
+        first, second = (t["id"] for t in items)
+        items = self.api("PUT", f"/api/templates/{second}", {"title": "Resume", "content": "Send your CV"}).get_json()["items"]
+        self.assertEqual((items[1]["title"], items[1]["content"]), ("Resume", "Send your CV"))
+        self.assertEqual(self.api("PUT", f"/api/templates/{first}", {"active": False}).get_json()["items"][0]["active"], False)
+        self.assertEqual(self.api("PUT", f"/api/templates/{first}", {"active": True}).get_json()["items"][0]["active"], True)
+        self.assertEqual([t["id"] for t in self.api("DELETE", f"/api/templates/{first}").get_json()["items"]], [second])
+        self.assertEqual(self.api("DELETE", f"/api/templates/{first}").status_code, 404)
+        self.assertEqual(self.api("GET", "/api/templates").get_json()["items"][0]["title"], "Resume")
+
+    def test_default_message_validation(self):
+        self.register()
+        add = lambda body: self.api("POST", "/api/templates", body)
+        for body, error in [({"title": " ", "content": "x"}, "title"), ({"title": "x", "content": ""}, "message"),
+                            ({"title": "x"}, "message"), ({"title": "x" * 81, "content": "x"}, "80"),
+                            ({"title": "x", "content": "x" * 2001}, "2,000"), ({"title": 5, "content": "x"}, "title"),
+                            ({"title": "x", "content": "y", "active": "yes"}, "Invalid")]:
+            r = add(body)
+            self.assertEqual(r.status_code, 400, body)
+            self.assertIn(error, r.get_json()["error"])
+        add({"title": "Greeting", "content": "Hii"})
+        self.assertIn("already have", add({"title": "greeting", "content": "Hello"}).get_json()["error"])
+        tid = add({"title": "Other", "content": "x"}).get_json()["items"][1]["id"]
+        self.assertIn("already have", self.api("PUT", f"/api/templates/{tid}", {"title": "GREETING"}).get_json()["error"])
+        self.assertEqual(self.api("PUT", f"/api/templates/{tid}", {}).status_code, 400)
+
+    def test_default_messages_belong_to_their_user(self):
+        self.register("alice")
+        tid = self.api("POST", "/api/templates", {"title": "Mine", "content": "Hii"}).get_json()["items"][0]["id"]
+        bob = self.app.test_client()
+        self.register("bob", client=bob)
+        self.assertEqual(self.api("GET", "/api/templates", client=bob).get_json()["items"], [])
+        self.assertEqual(self.api("PUT", f"/api/templates/{tid}", {"title": "Taken"}, client=bob).status_code, 404)
+        self.assertEqual(self.api("DELETE", f"/api/templates/{tid}", client=bob).status_code, 404)
+        self.assertEqual(self.api("POST", "/api/templates", {"title": "Mine", "content": "x"}, client=bob).status_code, 201)
+        self.assertEqual(self.api("GET", "/api/templates").get_json()["items"][0]["title"], "Mine")
+        self.assertEqual(self.c.get("/api/templates").status_code, 200)
+        self.assertEqual(self.app.test_client().get("/api/templates").status_code, 401)
+
+    def test_whatsapp_with_a_default_message_is_logged_but_not_called_sent(self):
+        self.register()
+        url = f"/api/contacts/{self.add_one()['id']}"
+        self.api("POST", url + "/message", {"done": True, "via": "whatsapp", "template": "Resume request"})
+        detail = self.api("GET", url + "/history").get_json()["items"][0]["detail"]
+        self.assertEqual(detail, "WhatsApp opened: Resume request")
+        self.assertNotIn("sent", detail.lower())
+
+    # resume status --------------------------------------------------------------
+    def test_resume_done_and_back_to_pending(self):
+        self.register()
+        c = self.add_one()
+        self.assertEqual((c["resume_done"], c["resume_at"]), (False, None))
+        url = f"/api/contacts/{c['id']}/resume"
+        r = self.api("POST", url, {"done": True, "at": "2026-12-22T11:30:00"}).get_json()
+        self.assertEqual((r["contact"]["resume_done"], r["contact"]["resume_at"]), (True, "2026-12-22 11:30:00"))
+        self.assertEqual((r["stats"]["resume_done"], r["stats"]["resume_pending"]), (1, 0))
+        again = self.api("POST", url, {"done": True, "at": "2026-12-23T09:00:00"}).get_json()["contact"]
+        self.assertEqual(again["resume_at"], "2026-12-22 11:30:00")            # no change, first time kept
+        r = self.api("POST", url, {"done": False}).get_json()
+        self.assertEqual((r["contact"]["resume_done"], r["contact"]["resume_at"], r["stats"]["resume_pending"]), (False, None, 1))
+        actions = [h["action"] for h in self.api("GET", f"/api/contacts/{c['id']}/history").get_json()["items"]]
+        self.assertEqual(actions, ["resume_pending", "resume_done"])            # history keeps both
+        for bad in ({}, {"done": "DONE"}, {"done": 1}):
+            self.assertEqual(self.api("POST", url, bad).status_code, 400)
+        self.assertEqual(self.api("POST", url, {"done": True}, client=self.other_user()).status_code, 404)
+
+    def other_user(self):
+        bob = self.app.test_client()
+        self.register("bob", client=bob)
+        return bob
+
+    def test_resume_time_defaults_to_now_in_app_time_zone(self):
+        self.register()
+        c = self.add_one()
+        from datetime import datetime
+        before = datetime.now(self.app.config["TIME_ZONE"]).replace(tzinfo=None, microsecond=0)
+        at = self.api("POST", f"/api/contacts/{c['id']}/resume", {"done": True}).get_json()["contact"]["resume_at"]
+        self.assertLessEqual(abs((datetime.fromisoformat(at) - before).total_seconds()), 5)
+
+    def test_resume_filters_sorting_and_stats(self):
+        self.register()
+        self.api("POST", "/api/contacts/bulk", {"text": "\n".join(str(7000000000 + i) for i in range(5))})
+        rows = {r["mobile"][-1]: r for r in self.api("GET", "/api/contacts").get_json()["rows"]}
+        from datetime import datetime, timedelta
+        now = datetime.now(self.app.config["TIME_ZONE"]).replace(tzinfo=None, microsecond=0)
+        when = {"0": now, "1": now - timedelta(days=1), "2": datetime(2026, 1, 15, 10, 0)}
+        for last, at in when.items():
+            self.api("POST", f"/api/contacts/{rows[last]['id']}/resume", {"done": True, "at": at.isoformat()})
+        self.api("POST", f"/api/contacts/{rows['1']['id']}/final", {"done": True})
+        self.api("POST", f"/api/contacts/{rows['2']['id']}/reject", {"rejected": True})
+        ends = lambda qs: sorted(r["mobile"][-1] for r in self.api("GET", "/api/contacts?" + qs).get_json()["rows"])
+        today, yesterday = now.date().isoformat(), when["1"].date().isoformat()
+        self.assertEqual(ends("resume=done"), ["0", "1", "2"])
+        self.assertEqual(ends("resume=pending"), ["3", "4"])
+        self.assertEqual(ends(f"field=resume&from={today}"), ["0"])
+        self.assertEqual(ends(f"field=resume&from={yesterday}"), ["1"])
+        self.assertEqual(ends(f"field=resume&from={yesterday}&to={today}"), ["0", "1"])
+        self.assertEqual(ends("field=resume&from=2026-01-01&to=2026-01-31"), ["2"])
+        self.assertEqual(ends("resume=done&final=pending"), ["0"])                 # filters combine
+        self.assertEqual(ends("resume=done&final=rejected"), ["2"])
+        self.assertEqual(ends("resume=done&q=7000000001"), ["1"])
+        self.assertEqual(ends(f"resume=pending&field=created&from={today}"), ["3", "4"])
+        self.assertEqual(self.api("GET", f"/api/contacts?from={today}&to={yesterday}").status_code, 400)
+        if yesterday != today:
+            self.assertEqual(self.api("GET", f"/api/contacts?from={today}").get_json()["summary"]["resume"], 1)
+        order = lambda sort: [r["mobile"][-1] for r in self.api("GET", "/api/contacts?sort=" + sort).get_json()["rows"]]
+        self.assertEqual(order("resume_newest")[:3], ["0", "1", "2"])
+        self.assertEqual(order("resume_oldest")[:3], ["2", "1", "0"])
+        self.assertEqual(sorted(order("resume_pending")[:2]), ["3", "4"])
+        self.assertEqual(sorted(order("resume_done")[:3]), ["0", "1", "2"])
+        stats = self.api("GET", "/api/stats").get_json()
+        self.assertEqual((stats["resume_done"], stats["resume_pending"], stats["resume_today"]), (3, 2, 1))
+        self.assertEqual(stats["resume_month"], 1 + (when["1"].month == now.month))
+        codes = {r["mobile"]: r["code"] for r in self.api("GET", "/api/contacts?sort=resume_done").get_json()["rows"]}
+        self.api("POST", "/api/contacts/shuffle", {})
+        after = {r["mobile"]: (r["code"], r["resume_at"]) for r in self.api("GET", "/api/contacts").get_json()["rows"]}
+        self.assertEqual({m: v[0] for m, v in after.items()}, codes)                # IDs and dates survive shuffle
+        self.assertEqual(after["7000000002"][1], "2026-01-15 10:00:00")
+
+    def test_upgrade_gives_existing_contacts_pending_resume(self):
+        name = "calltrack_upgrade_" + secrets.token_hex(3)
+        self.admin.execute(f"CREATE DATABASE {name}")
+        try:
+            with psycopg.connect(make_conninfo(SERVER, dbname=name), autocommit=True) as conn:
+                files = sorted(db.MIGRATIONS.glob("*.sql"))
+                for f in files[:3]:
+                    conn.execute(f.read_text(encoding="utf-8"))
+                conn.execute("INSERT INTO users (username, password_hash, created_at, updated_at) VALUES ('old', 'x', now(), now())")
+                conn.execute("INSERT INTO contacts (user_id, contact_code, uid, mobile_number, created_at, updated_at) "
+                             "VALUES (1, 'CT001', 'CT-OLD', '7058542189', now(), now())")
+                for _ in range(2):                                 # the new file, twice
+                    conn.execute(files[3].read_text(encoding="utf-8"))
+                self.assertEqual(conn.execute("SELECT contact_code, resume_status, resume_received_at FROM contact_overview").fetchall(),
+                                 [("CT001", "PENDING", None)])
+        finally:
+            self.admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
 
     # PWA -------------------------------------------------------------------------
     def test_pwa_endpoints(self):

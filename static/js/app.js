@@ -72,8 +72,8 @@
   }
 
   /* ================================================================ state */
-  var DEFAULTS = { q: "", msg: "", final: "", stage: "", field: "any", from: "", to: "", sort: "custom", page: 1, per_page: 50 };
-  var FILTER_KEYS = ["msg", "final", "stage", "from", "to"];
+  var DEFAULTS = { q: "", msg: "", resume: "", final: "", stage: "", field: "any", from: "", to: "", sort: "custom", page: 1, per_page: 50 };
+  var FILTER_KEYS = ["msg", "resume", "final", "stage", "from", "to"];
   var state = Object.assign({}, DEFAULTS);
   (function readURL() {
     var p = new URLSearchParams(location.search);
@@ -141,7 +141,8 @@
   function highlightStat() {
     $$(".stat", el.stats).forEach(function (card) {
       var f = card.dataset.filter, active;
-      if (f === "all") active = !state.msg && !state.final && !state.stage && !state.from && !state.q;
+      if (f === "all") active = !state.msg && !state.resume && !state.final && !state.stage && !state.from && !state.q;
+      else if (f.indexOf("rdate:") === 0) active = state.field === "resume" && quickMatches(f.slice(6));
       else { var kv = f.split(":"); active = state[kv[0]] === kv[1]; }
       card.classList.toggle("is-active", !!active);
     });
@@ -151,10 +152,13 @@
     if (!card) return;
     var f = card.dataset.filter;
     if (f === "all") { FILTER_KEYS.forEach(function (k) { state[k] = DEFAULTS[k]; }); state.field = "any"; state.q = ""; el.search.value = ""; }
-    else {
+    else if (f.indexOf("rdate:") === 0) {       // resumes received today / this month
+      if (card.classList.contains("is-active")) { state.from = state.to = ""; state.field = "any"; }
+      else { var range = quickRange(f.slice(6)); state.from = range[0]; state.to = range[1]; state.field = "resume"; }
+    } else {
       var kv = f.split(":");
       var turnOff = state[kv[0]] === kv[1];
-      state.msg = state.final = state.stage = "";
+      state.msg = state.resume = state.final = state.stage = "";
       if (!turnOff) state[kv[0]] = kv[1];
     }
     syncFilterInputs(); reload();
@@ -196,12 +200,16 @@
       '<td class="c-msg' + hitClass("message", c.message_at) + '"><button type="button" class="badge' + (mDone ? " badge-done" : "") + '" data-act="msg" ' +
         'aria-pressed="' + mDone + '" title="' + (mDone ? "Messaged " + esc(fmtFull(c.message_at)) + " · click to undo" : "Click to mark as messaged") + '">' + (mDone ? "DONE" : "UNDONE") + "</button>" +
         (mDone && c.message_at ? ' <span class="sub">' + fmtDay(parseDT(c.message_at)) + "</span>" : "") + "</td>" +
+      '<td class="c-resume' + hitClass("resume", c.resume_at) + '"><button type="button" class="badge' + (c.resume_done ? " badge-done" : "") + '" data-act="resume" ' +
+        'aria-pressed="' + c.resume_done + '" title="' + (c.resume_done ? "Resume received " + esc(fmtFull(c.resume_at)) + " · click to set back to pending" : "Click when the resume has been received") + '">' +
+        (c.resume_done ? "DONE" : "PENDING") + "</button>" +
+        (c.resume_done ? ' <span class="sub">' + esc(fmtFull(c.resume_at)) + "</span>" : "") + "</td>" +
       reviewCell(c, 1) + dateCell(c.call1_at, "call1") +
       reviewCell(c, 2) + dateCell(c.call2_at, "call2") +
       reviewCell(c, 3) + dateCell(c.call3_at, "call3") +
       '<td class="c-final' + (hitClass("final", c.final_at) || hitClass("rejected", c.rejected_at)) + '"><span class="badge ' + status[0] + '" title="' + status[2] + esc(fmtFull(statusAt)) + '">' + status[1] + "</span>" +
         (statusAt ? ' <span class="sub">' + fmtDay(parseDT(statusAt)) + "</span>" : "") + "</td>" +
-      '<td class="c-actions"><span class="actions">' + actionList(c).slice(1).map(actionHTML).join("") + "</span>" +
+      '<td class="c-actions"><span class="actions">' + actionList(c).filter(function (a) { return !a.barOnly; }).slice(1).map(actionHTML).join("") + "</span>" +
         '<button type="button" class="act-toggle" data-act="toggle" aria-label="Actions for ' + fmtMobile(c.mobile) + '" aria-expanded="' + (openId === c.id) + '">' +
         '<svg class="i"><use href="#i-chev-down"/></svg></button></td></tr>';
   }
@@ -212,9 +220,12 @@
     var fDone = c.final_done && !c.rejected;
     return [
       { act: "copy", icon: "i-copy", label: "Copy number" },
+      // On wide screens the Resume Status column has its own button, so this one is only in the bar.
+      { act: "resume", icon: c.resume_done ? "i-undo" : "i-file", label: c.resume_done ? "Undo resume" : "Got resume",
+        title: c.resume_done ? "Set the resume back to pending" : "Mark the resume as received", barOnly: true },
       { act: "final", icon: fDone ? "i-undo" : "i-check", label: fDone ? "Reopen" : "Accept", title: fDone ? "Undo final done" : "Accept: mark final done", text: true },
       { act: "reject", icon: c.rejected ? "i-undo" : "i-x", label: c.rejected ? "Restore" : "Reject", title: c.rejected ? "Undo the rejection and restore the previous status" : "Mark as rejected", text: true },
-      { act: "whatsapp", icon: "i-whatsapp", label: "WhatsApp", title: "Open WhatsApp chat" + (c.message_done ? "" : " and mark message done"), href: "https://wa.me/91" + c.mobile },
+      { act: "whatsapp", icon: "i-whatsapp", label: "WhatsApp", title: "Open WhatsApp chat" + (templates.some(function (t) { return t.active; }) ? " with a default message" : "") + (c.message_done ? "" : " and mark message done"), href: "https://wa.me/91" + c.mobile },
       { act: "call", icon: "i-phone", label: "Call", href: "tel:+91" + c.mobile },
       { act: "history", icon: "i-history", label: "History" },
       { act: "delete", icon: "i-trash", label: "Delete" }
@@ -234,7 +245,7 @@
   /* Expandable action bar: one extra row under the contact, at most one open at a time. */
   var openId = null;
   function barHTML(c) {
-    return '<tr class="bar-row' + (c.rejected ? " is-rejected" : "") + '" data-id="' + c.id + '"><td colspan="12"><div class="bar" role="group" aria-label="Actions for ' + fmtMobile(c.mobile) + '">' +
+    return '<tr class="bar-row' + (c.rejected ? " is-rejected" : "") + '" data-id="' + c.id + '"><td colspan="13"><div class="bar" role="group" aria-label="Actions for ' + fmtMobile(c.mobile) + '">' +
       '<div class="bar-title"><b>' + fmtMobile(c.mobile) + "</b> " + esc(c.code) + "</div>" +
       '<div class="bar-actions">' + actionList(c).map(function (a) {
         return actionTag(a, "bar-btn", '<svg class="i"><use href="#' + a.icon + '"/></svg><span>' + a.label + "</span>");
@@ -274,7 +285,7 @@
     }
   }
   function showLoading() {
-    el.rows.innerHTML = '<tr class="loading"><td colspan="12">Loading contacts…</td></tr>';
+    el.rows.innerHTML = '<tr class="loading"><td colspan="13">Loading contacts…</td></tr>';
   }
   function emptyState(filtered) {
     el.empty.hidden = false;
@@ -334,7 +345,7 @@
     el.wrap.scrollTop = 0;
   });
 
-  var SUMMARY_LABELS = [["created", "added"], ["message", "messaged"], ["call1", "1st calls"], ["call2", "2nd calls"], ["call3", "3rd calls"], ["final", "final done"], ["rejected", "rejected"]];
+  var SUMMARY_LABELS = [["created", "added"], ["message", "messaged"], ["resume", "resumes"], ["call1", "1st calls"], ["call2", "2nd calls"], ["call3", "3rd calls"], ["final", "final done"], ["rejected", "rejected"]];
   function renderSummary(sum) {
     if (!sum || !state.from) { el.summary.hidden = true; return; }
     var a = parseDT(state.from + " 00:00"), b = state.to && state.to > state.from ? parseDT(state.to + " 00:00") : null;
@@ -353,7 +364,7 @@
   });
 
   /* ================================================================ loading */
-  function isFiltered() { return !!(state.q || state.msg || state.final || state.stage || state.from); }
+  function isFiltered() { return !!(state.q || state.msg || state.resume || state.final || state.stage || state.from); }
 
   function load() {
     if (listCtrl) listCtrl.abort();
@@ -363,7 +374,7 @@
     updateFilterBadge();
     if (firstLoad) showLoading(); else el.table.classList.add("is-loading");
     var p = new URLSearchParams();
-    ["q", "msg", "final", "stage", "field", "from", "to", "sort", "page", "per_page"].forEach(function (k) { if (state[k] !== "" && state[k] != null) p.set(k, state[k]); });
+    ["q", "msg", "resume", "final", "stage", "field", "from", "to", "sort", "page", "per_page"].forEach(function (k) { if (state[k] !== "" && state[k] != null) p.set(k, state[k]); });
     return api("/api/contacts?" + p.toString(), { signal: listCtrl.signal }).then(function (data) {
       state.page = data.page;
       renderList(data);
@@ -385,6 +396,7 @@
     el.sort.value = state.sort;
     el.perPage.value = String(state.per_page);
     el.search.value = state.q;
+    $('[data-f="to"]', el.filters).min = state.from || "";
     $$("[data-quick]").forEach(function (b) { b.classList.toggle("is-active", quickMatches(b.dataset.quick)); });
   }
   function updateFilterBadge() {
@@ -406,6 +418,8 @@
     if (key === "yesterday") { from.setDate(t.getDate() - 1); to = new Date(from); }
     if (key === "7d") from.setDate(t.getDate() - 6);
     if (key === "30d") from.setDate(t.getDate() - 29);
+    if (key === "week") from.setDate(t.getDate() - (t.getDay() + 6) % 7);      // weeks start on Monday
+    if (key === "month") from.setDate(1);
     return [dayISO(from), key === "today" || key === "yesterday" ? "" : dayISO(to)];
   }
   function quickMatches(key) { var r = quickRange(key); return state.from === r[0] && state.to === r[1]; }
@@ -416,6 +430,10 @@
     if (!k) return;
     state[k] = e.target.value;
     if (k === "to" && state.to && !state.from) state.from = state.to;
+    if (state.from && state.to && state.to < state.from) {
+      CT.toast("The end date is before the start date, so it was cleared.", { kind: "error" });
+      state.to = "";
+    }
     syncFilterInputs(); reload();
   });
   el.filters.addEventListener("click", function (e) {
@@ -443,10 +461,10 @@
     Promise.resolve().then(fn).catch(function () {}).finally(function () { busy.delete(id); });
   }
 
-  function setMessage(c, done, quiet, via) {
+  function setMessage(c, done, quiet, via, template) {
     var prev = c;
     updateRow(Object.assign({}, c, { message_done: done, message_at: done ? localISO().replace("T", " ") : null }));
-    return api("/api/contacts/" + c.id + "/message", { method: "POST", body: { done: done, at: localISO(), via: via }, keepalive: true })   // still saved if WhatsApp takes over the screen
+    return api("/api/contacts/" + c.id + "/message", { method: "POST", body: { done: done, at: localISO(), via: via, template: template }, keepalive: true })   // still saved if WhatsApp takes over the screen
       .then(function (res) {
         updateRow(res.contact); renderStats(res.stats);
         if (!quiet) {
@@ -496,14 +514,20 @@
       quiet ? null : function (now) { return setRejected(now, !rejected, true); });
   }
 
+  function setResume(c, done, quiet) {
+    return setStatus(c, "resume", { done: done }, { resume_done: done, resume_at: done ? stamp() : null },
+      done ? "Resume received" : "Resume set back to pending",
+      quiet ? null : function (now) { return setResume(now, !done, true); });
+  }
+
   // Copy and WhatsApp both count as messaging the contact.
-  function markMessaged(id, via, text, after) {
+  function markMessaged(id, via, text, after, template) {
     after = after || function () {};
     var c = rowsById.get(id);
     if (!c) return;
     if (c.message_done) { after(id); CT.toast(text, { kind: "success" }); return; }
     guard(id, function () {
-      return setMessage(c, true, true, via).then(function (fresh) {
+      return setMessage(c, true, true, via, template).then(function (fresh) {
         after(id);
         CT.toast(text + " · message marked done", {
           kind: "success",
@@ -536,8 +560,12 @@
         CT.toast(c.mobile + " is not a valid mobile number.", { kind: "error" });
         return;
       }
+      var saved = templates.filter(function (t) { return t.active; });
+      if (saved.length) { e.preventDefault(); openPicker(btn, c, saved); return; }
       // The link itself opens the chat; update the row only after the browser has followed it.
       setTimeout(function () { markMessaged(id, "whatsapp", "WhatsApp opened for " + fmtMobile(c.mobile)); }, 0);
+    } else if (act === "resume") {
+      guard(id, function () { return setResume(c, !c.resume_done); });
     } else if (act === "msg") {
       guard(id, function () { return setMessage(c, !c.message_done).catch(function () {}); });
     } else if (act === "final") {
@@ -748,7 +776,9 @@
     final_done: "Final done",
     final_reopened: "Final reopened",
     rejected: "Rejected",
-    unrejected: "Rejection removed"
+    unrejected: "Rejection removed",
+    resume_done: "Resume received",
+    resume_pending: "Resume set back to pending"
   };
   function timelineItem(it) {
     return '<li><div class="tl-title">' + esc(ACTION_LABELS[it.action] || it.action) + '<span class="tl-time">' + esc(fmtFull(it.at)) + "</span></div>" +
@@ -765,11 +795,167 @@
     }).catch(function (err) { list.innerHTML = '<li class="timeline-empty">' + esc(err.message) + "</li>"; });
   }
 
+  /* ================================================================ WhatsApp message picker */
+  var templates = [];
+  var picker = document.createElement("div");
+  picker.className = "wa-pop"; picker.hidden = true;
+  picker.setAttribute("role", "menu");
+  document.body.appendChild(picker);
+  var pickerAnchor = null, pickerContact = null;
+
+  function waLink(c, text) { return "https://wa.me/91" + c.mobile + (text ? "?text=" + encodeURIComponent(text) : ""); }
+  function waItem(c, title, preview, text, tid) {
+    return '<a class="wa-item" role="menuitem" target="_blank" rel="noopener noreferrer" data-wa="open"' + (tid ? ' data-tid="' + tid + '"' : "") +
+      ' href="' + esc(waLink(c, text)) + '"><span class="wa-title">' + esc(title) + '</span><span class="wa-text">' + esc(preview) + "</span></a>";
+  }
+  function openPicker(anchor, c, list) {
+    pickerAnchor = anchor; pickerContact = c;
+    picker.innerHTML = '<div class="wa-head"><span><b>' + fmtMobile(c.mobile) + "</b> " + esc(c.code) + " · choose a message</span>" +
+      '<button type="button" class="btn-icon" data-wa="close" aria-label="Close"><svg class="i i-sm"><use href="#i-x"/></svg></button></div>' +
+      '<div class="wa-list">' + list.map(function (t) { return waItem(c, t.title, t.content, t.content, t.id); }).join("") +
+      waItem(c, "Open chat only", "No message filled in") + "</div>" +
+      '<button type="button" class="wa-manage" data-wa="manage">Manage default messages</button>';
+    picker.hidden = false;
+    picker.classList.toggle("is-sheet", matchMedia("(max-width: 680px)").matches);
+    picker.style.left = picker.style.top = "";
+    placePicker();
+    $(".wa-item", picker).focus({ preventScroll: true });
+  }
+  // Next to its button, flipped above it near the bottom of the window. Called again on scroll, so the
+  // menu moves with the table; it closes only once the button has scrolled out of sight.
+  function placePicker() {
+    if (picker.hidden || picker.classList.contains("is-sheet")) return;
+    if (!document.contains(pickerAnchor)) { closePicker(false); return; }
+    var a = pickerAnchor.getBoundingClientRect(), w = picker.offsetWidth, h = picker.offsetHeight;
+    if (a.bottom < 0 || a.top > innerHeight || a.right < 0 || a.left > innerWidth) { closePicker(false); return; }
+    picker.style.left = Math.min(Math.max(8, a.right - w), innerWidth - w - 8) + "px";
+    picker.style.top = (a.bottom + 4 + h > innerHeight - 8 ? Math.max(8, a.top - 4 - h) : a.bottom + 4) + "px";
+  }
+  function closePicker(refocus) {
+    if (picker.hidden) return;
+    picker.hidden = true;
+    if (refocus && pickerAnchor && document.contains(pickerAnchor)) pickerAnchor.focus({ preventScroll: true });
+    pickerAnchor = pickerContact = null;
+  }
+  picker.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-wa]");
+    if (!b) return;
+    var c = pickerContact, kind = b.dataset.wa;
+    if (kind === "open") {
+      // The link opens WhatsApp with the text filled in. Nothing is sent: the user presses Send there.
+      var t = templates.filter(function (x) { return String(x.id) === b.dataset.tid; })[0];
+      setTimeout(function () {
+        markMessaged(c.id, "whatsapp", "WhatsApp opened for " + fmtMobile(c.mobile) + (t ? " with “" + t.title + "”" : ""), null, t && t.title);
+      }, 0);
+      closePicker(false);
+    } else if (kind === "manage") { closePicker(false); openTemplates(); }
+    else closePicker(true);
+  });
+  document.addEventListener("click", function (e) {
+    if (!picker.hidden && !picker.contains(e.target) && !(pickerAnchor && pickerAnchor.contains(e.target))) closePicker(false);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (picker.hidden) return;
+    if (e.key === "Escape") { e.preventDefault(); closePicker(true); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      var items = $$("a, button", picker), i = items.indexOf(document.activeElement);
+      e.preventDefault();
+      items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+    }
+  });
+  window.addEventListener("scroll", function (e) { if (!(e.target.nodeType === 1 && picker.contains(e.target))) placePicker(); }, true);
+  window.addEventListener("resize", function () { closePicker(false); });
+
+  /* ================================================================ default messages */
+  var tplModal = $("#tplModal"), tplForm = $("#tplForm"), tplName = $("#tplName"), tplText = $("#tplText"), tplSave = $("#tplSave");
+  var editingId = null;
+  function loadTemplates() {
+    return api("/api/templates").then(function (d) { setTemplates(d.items); }).catch(function () {});
+  }
+  function setTemplates(items) {
+    templates = items;
+    $("#tplTotal").textContent = items.length;
+    $("#tplList").innerHTML = items.length ? items.map(function (t) {
+      return '<li class="tpl-item' + (t.active ? "" : " is-off") + '" data-tid="' + t.id + '">' +
+        '<div class="tpl-main"><div class="tpl-title">' + esc(t.title) + (t.active ? "" : ' <span class="badge">OFF</span>') + "</div>" +
+        '<div class="tpl-text">' + esc(t.content) + "</div>" +
+        '<div class="tpl-meta">Added ' + esc(fmtFull(t.created_at)) + (t.updated_at !== t.created_at ? " · edited " + esc(fmtFull(t.updated_at)) : "") + "</div></div>" +
+        '<div class="tpl-actions"><label class="tpl-switch" title="Show this message in the WhatsApp list"><input type="checkbox" data-tpl="toggle"' + (t.active ? " checked" : "") + '><span>' + (t.active ? "On" : "Off") + "</span></label>" +
+        '<button type="button" class="btn" data-tpl="edit">Edit</button><button type="button" class="btn btn-danger-text" data-tpl="delete">Delete</button></div></li>';
+    }).join("") : '<li class="tpl-empty">No messages yet. Add your first one above, for example “Hii” or a resume request.</li>';
+    // Row titles mention whether a message can be chosen; redraw them.
+    rowsById.forEach(function (c) { updateRow(c); });
+  }
+  function resetTplForm() {
+    editingId = null; tplName.value = tplText.value = "";
+    $("#tplFormTitle").textContent = "Add a new message";
+    $("#tplCancel").hidden = true; tplSave.textContent = "Save message";
+    updateChars();
+  }
+  function updateChars() { $("#tplChars").textContent = fmtInt(tplText.value.length) + " / 2,000"; }
+  function openTemplates() {
+    resetTplForm();
+    CT.openModal(tplModal);
+    loadTemplates();
+    setTimeout(function () { tplName.focus(); }, 60);
+  }
+  $("#openTemplates").addEventListener("click", function () { $(".menu-pop").hidden = true; openTemplates(); });
+  tplText.addEventListener("input", updateChars);
+  $("#tplCancel").addEventListener("click", resetTplForm);
+  tplForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (tplSave.disabled) return;
+    var title = tplName.value.trim(), content = tplText.value.trim();
+    if (!title) { CT.toast("Enter a message title.", { kind: "error" }); tplName.focus(); return; }
+    if (!content) { CT.toast("Enter the message.", { kind: "error" }); tplText.focus(); return; }
+    tplSave.disabled = true;
+    var editing = editingId;
+    api(editing ? "/api/templates/" + editing : "/api/templates", { method: editing ? "PUT" : "POST", body: { title: title, content: content } })
+      .then(function (d) {
+        setTemplates(d.items); resetTplForm();
+        CT.toast(editing ? "Message updated" : "Message saved", { kind: "success" });
+      })
+      .catch(function (err) { CT.toast(err.message, { kind: "error" }); })
+      .finally(function () { tplSave.disabled = false; });
+  });
+  $("#tplList").addEventListener("click", function (e) {
+    var b = e.target.closest("[data-tpl]");
+    if (!b || b.dataset.tpl === "toggle") return;
+    var tid = +b.closest("[data-tid]").dataset.tid, t = templates.filter(function (x) { return x.id === tid; })[0];
+    if (!t) return;
+    if (b.dataset.tpl === "edit") {
+      editingId = tid; tplName.value = t.title; tplText.value = t.content; updateChars();
+      $("#tplFormTitle").textContent = "Edit “" + t.title + "”";
+      $("#tplCancel").hidden = false; tplSave.textContent = "Save changes";
+      tplName.focus();
+    } else {
+      confirmDialog({ title: "Delete “" + t.title + "”?", text: "It is removed from your default messages. Contacts and their history are not affected.", ok: "Delete" })
+        .then(function (yes) {
+          if (!yes) return;
+          api("/api/templates/" + tid, { method: "DELETE" }).then(function (d) {
+            setTemplates(d.items);
+            if (editingId === tid) resetTplForm();
+            CT.toast("Message deleted", { kind: "success" });
+          }).catch(function (err) { CT.toast(err.message, { kind: "error" }); });
+        });
+    }
+  });
+  $("#tplList").addEventListener("change", function (e) {
+    var box = e.target.closest('[data-tpl="toggle"]');
+    if (!box) return;
+    var tid = +box.closest("[data-tid]").dataset.tid;
+    box.disabled = true;
+    api("/api/templates/" + tid, { method: "PUT", body: { active: box.checked } })
+      .then(function (d) { setTemplates(d.items); })
+      .catch(function (err) { box.checked = !box.checked; box.disabled = false; CT.toast(err.message, { kind: "error" }); });
+  });
+
   /* ================================================================ boot */
   var wantsAdd = new URLSearchParams(location.search).get("add") === "1";   // manifest shortcut
   syncFilterInputs();
-  if (state.msg || state.final || state.stage || state.from) setFiltersOpen(true);
+  if (state.msg || state.resume || state.final || state.stage || state.from) setFiltersOpen(true);
   refreshStats();
+  loadTemplates();
   load();
   if (wantsAdd) setTimeout(openAdd, 300);
   // Refresh when the user comes back to the tab after a while (other device may have changed data).

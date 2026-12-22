@@ -72,7 +72,12 @@ CREATE TABLE IF NOT EXISTS contact_activity (
 
 -- One row per contact with its three reviews, which is what the sheet shows.
 -- security_invoker: row-level security applies to whoever reads the view, not to its owner.
-CREATE OR REPLACE VIEW contact_overview WITH (security_invoker = true) AS
+-- Created only if missing: later files add columns to it, and re-running this file must not remove them.
+DO $view$
+BEGIN
+    IF to_regclass('contact_overview') IS NULL THEN
+        EXECUTE $sql$
+CREATE VIEW contact_overview WITH (security_invoker = true) AS
 SELECT c.id, c.user_id, c.contact_code, c.uid, c.mobile_number, c.sort_order,
        c.message_status, c.message_completed_at,
        r1.review_text AS call1_review, r1.reviewed_at AS call1_at,
@@ -82,4 +87,7 @@ SELECT c.id, c.user_id, c.contact_code, c.uid, c.mobile_number, c.sort_order,
 FROM contacts c
 LEFT JOIN call_reviews r1 ON r1.contact_id = c.id AND r1.user_id = c.user_id AND r1.review_type = 'FIRST'
 LEFT JOIN call_reviews r2 ON r2.contact_id = c.id AND r2.user_id = c.user_id AND r2.review_type = 'SECOND'
-LEFT JOIN call_reviews r3 ON r3.contact_id = c.id AND r3.user_id = c.user_id AND r3.review_type = 'THIRD';
+LEFT JOIN call_reviews r3 ON r3.contact_id = c.id AND r3.user_id = c.user_id AND r3.review_type = 'THIRD'
+        $sql$;
+    END IF;
+END $view$;

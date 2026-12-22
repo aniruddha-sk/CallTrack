@@ -92,9 +92,10 @@ python -m unittest discover -s tests -v
 | Table | |
 | --- | --- |
 | `users` | Accounts. `contact_seq` is the last CT number given out. |
-| `contacts` | One row per number: CT ID, message, final and rejected status with their times. |
+| `contacts` | One row per number: CT ID, message, resume, final and rejected status with their times. |
 | `call_reviews` | The current first, second and third review of each contact. |
 | `contact_activity` | Everything that ever happened to a contact, including earlier review texts. |
+| `message_templates` | Each user's default WhatsApp messages. |
 | `contact_overview` | View that joins a contact with its three reviews. |
 
 **User isolation has two layers.** Every query in Flask filters on the signed-in user. Independently, PostgreSQL row-level security does the same:
@@ -110,13 +111,16 @@ python -m unittest discover -s tests -v
 - **Accounts:** usernames are unique (case-insensitive). Passwords are hashed with Werkzeug scrypt. Sessions are signed and HttpOnly. Every form and API write is CSRF-protected, and failed logins and mass registration are throttled. Every query is scoped to the signed-in user, and the database enforces it again (see Database).
 - **Add numbers:** paste any amount, separated by new lines, commas, semicolons or spaces. `+91`/`0` prefixes and inner spaces are stripped, and only 10-digit numbers starting with 6–9 are accepted. A live preview shows new / already saved / repeated / invalid counts before anything is saved. Each new number gets a permanent short ID: CT001, CT002, … counted separately for each user. IDs never change and a deleted contact's ID is not given to anyone else. New numbers appear at the top.
 - **Copy:** the copy button next to a number copies it and marks the message DONE with the current time. Click the DONE badge to revert. Toasts offer Undo.
-- **WhatsApp:** opens the contact's chat through `wa.me` and marks the message DONE, like Copy. It never sends anything by itself.
+- **WhatsApp:** opens the contact's chat through `wa.me` and marks the message DONE, like Copy. If you have default messages, the button first shows a short list of them. Picking one opens the chat with only that text filled in (`wa.me/91…?text=…`). You review it and press Send in WhatsApp yourself. CallTrack never sends anything and doesn't claim a message was delivered. The history records which message was opened.
+- **Default messages:** user menu → Default messages. Add, edit, delete and switch messages on or off, with no limit on how many. Each user only ever sees their own.
+- **Resume status:** every contact has a Resume Status column, PENDING by default. Click it when the resume arrives: it becomes DONE with the date and time. Click again (or Undo) to set it back to PENDING. Both changes stay in the history. On phones it is also in the row's action bar.
 - **Call reviews:** 1st/2nd/3rd call notes with an editable date and time, plus quick-note chips. Older notes are never lost: they stay in the activity history (⟲ button).
 - **Accept (Final Done):** toggle per row; it is reversible.
 - **Action bar:** on phones and small tablets (up to 900px) each row has one button, frozen at the right edge, that opens all of that contact's actions underneath it. One bar is open at a time. Wider screens show the buttons in the Actions column.
 - **Reject:** marks a contact REJECTED after a confirmation and highlights its row in light red. Nothing is deleted: **Restore** brings back the exact previous status, and **Accept** moves it straight to Final Done. The Final status filter can show only rejected contacts or exclude them. Rejected contacts don't count as Final Done or open follow-ups.
-- **Search and filters:** search by number or ID. Filter by message status, final status (including rejected / exclude rejected), stage (needs message, pending follow-ups, needs 1st/2nd/3rd call, awaiting final, call completed) and a date or date range. The date applies to any activity or to one specific event. With a date set, a strip shows what happened that day, and matching cells are highlighted. Filters combine, and they live in the URL.
-- **Stat cards:** these double as one-click filters.
+- **Search and filters:** search by number or ID. Filter by message status, resume status, final status (including rejected / exclude rejected), stage (needs message, pending follow-ups, needs 1st/2nd/3rd call, awaiting final, call completed) and a date or date range (quick picks: today, yesterday, this week, this month, last 7/30 days). The date applies to any activity or to one specific event, including resume received. With a date set, a strip shows what happened that day, and matching cells are highlighted. Filters combine, and they live in the URL.
+- **Stat cards:** these double as one-click filters. They include resumes received, pending, received today and this month.
+- **Sorting:** custom order, newest/oldest added, resume date newest/oldest, resume pending first or done first.
 - **Shuffle:** randomises the saved order of all contacts. IDs, statuses and reviews are untouched.
 - **Pagination:** 25/50/100/200 rows per page. Indexed columns keep thousands of rows fast.
 - **PWA:** manifest, service worker (offline page, cached static assets, live API) and a custom install card. iOS gets Add-to-Home-Screen instructions instead. There is a home-screen shortcut for "Add numbers".

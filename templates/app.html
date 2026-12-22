@@ -32,6 +32,9 @@
         <div class="menu-head">
           <strong>{{ user.username }}</strong><span class="muted">Signed in</span>
         </div>
+        <button class="menu-item" type="button" role="menuitem" id="openTemplates">
+          <svg class="i"><use href="#i-whatsapp"/></svg>Default messages
+        </button>
         <button class="menu-item install-trigger" type="button" role="menuitem" data-install hidden>
           <svg class="i"><use href="#i-download"/></svg>Install CallTrack
         </button>
@@ -61,6 +64,10 @@
       ("call3",    "Third Call Completed",  "stage:done3"),
       ("final",    "Final Done",            "final:done"),
       ("rejected", "Rejected",              "final:rejected"),
+      ("resume_done",    "Resumes Received",   "resume:done"),
+      ("resume_pending", "Resume Pending",     "resume:pending"),
+      ("resume_today",   "Resumes Today",      "rdate:today"),
+      ("resume_month",   "Resumes This Month", "rdate:month"),
     ] %}
     <button class="stat" type="button" data-stat="{{ key }}" data-filter="{{ filt }}" title="{{ label }}: filter the table">
       <span class="stat-label">{{ label }}</span>
@@ -85,6 +92,10 @@
             <option value="custom">Custom order</option>
             <option value="newest">Newest first</option>
             <option value="oldest">Oldest first</option>
+            <option value="resume_newest">Resume date: newest</option>
+            <option value="resume_oldest">Resume date: oldest</option>
+            <option value="resume_pending">Resume pending first</option>
+            <option value="resume_done">Resume done first</option>
           </select>
         </label>
         <button class="btn" id="shuffleBtn" type="button" title="Shuffle the order of all contacts">
@@ -102,6 +113,10 @@
           <label class="f"><span>Message status</span>
             <span class="select-wrap"><select data-f="msg">
               <option value="">All</option><option value="done">Done</option><option value="undone">Undone</option>
+            </select></span></label>
+          <label class="f"><span>Resume status</span>
+            <span class="select-wrap"><select data-f="resume">
+              <option value="">All resumes</option><option value="pending">Resume pending</option><option value="done">Resume received</option>
             </select></span></label>
           <label class="f"><span>Final status</span>
             <span class="select-wrap"><select data-f="final">
@@ -126,6 +141,7 @@
               <option value="any">Any activity</option>
               <option value="created">Number added</option>
               <option value="message">Message done</option>
+              <option value="resume">Resume received</option>
               <option value="call1">1st call date</option>
               <option value="call2">2nd call date</option>
               <option value="call3">3rd call date</option>
@@ -139,6 +155,8 @@
           <div class="quick">
             <button type="button" class="pill" data-quick="today">Today</button>
             <button type="button" class="pill" data-quick="yesterday">Yesterday</button>
+            <button type="button" class="pill" data-quick="week">This week</button>
+            <button type="button" class="pill" data-quick="month">This month</button>
             <button type="button" class="pill" data-quick="7d">Last 7 days</button>
             <button type="button" class="pill" data-quick="30d">Last 30 days</button>
           </div>
@@ -157,6 +175,7 @@
             <th class="c-uid">Unique ID</th>
             <th class="c-mobile">Mobile Number</th>
             <th class="c-msg">Message Status</th>
+            <th class="c-resume">Resume Status</th>
             <th class="c-review">First Call Review</th>
             <th class="c-date">First Call Date</th>
             <th class="c-review">Second Call Review</th>
@@ -262,6 +281,34 @@
       <button class="btn-icon" type="button" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
     </header>
     <div class="modal-body"><ol class="timeline" id="historyList"></ol></div>
+  </div>
+</dialog>
+
+<!-- Default WhatsApp messages -->
+<dialog class="modal modal-lg" id="tplModal" aria-labelledby="tplTitle">
+  <div class="modal-card">
+    <header class="modal-head">
+      <div><h3 id="tplTitle">Default messages</h3>
+        <p class="muted">Choose one from a contact's WhatsApp button. WhatsApp opens with that text filled in, and you press Send yourself.</p></div>
+      <button class="btn-icon" type="button" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <form class="tpl-form" id="tplForm" novalidate>
+        <h4 id="tplFormTitle">Add a new message</h4>
+        <label class="field-label" for="tplName">Message title</label>
+        <input class="input" id="tplName" maxlength="80" autocomplete="off" placeholder="e.g. Resume request">
+        <label class="field-label" for="tplText">Message</label>
+        <textarea class="input textarea" id="tplText" rows="4" maxlength="2000" placeholder="Thank you for your interest. Please share your updated resume."></textarea>
+        <div class="tpl-form-foot">
+          <span class="hint" id="tplChars">0 / 2,000</span>
+          <span class="spacer"></span>
+          <button class="btn" type="button" id="tplCancel" hidden>Cancel edit</button>
+          <button class="btn btn-primary" type="submit" id="tplSave">Save message</button>
+        </div>
+      </form>
+      <div class="tpl-list-head"><strong>Saved messages</strong> <span class="chip" id="tplTotal">0</span></div>
+      <ul class="tpl-list" id="tplList"></ul>
+    </div>
   </div>
 </dialog>
 

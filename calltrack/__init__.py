@@ -10,7 +10,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory, session
 from . import db
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSET_VERSION = "3.0.0"
+ASSET_VERSION = "3.1.0"
 
 
 def load_env():

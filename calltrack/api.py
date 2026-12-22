@@ -1,7 +1,9 @@
 import re
 import secrets
 
-from flask import Blueprint, jsonify, request
+from datetime import datetime
+
+from flask import Blueprint, current_app, jsonify, request
 
 from . import db
 from .auth import current_user, login_required
@@ -12,11 +14,11 @@ bp = Blueprint("api", __name__, url_prefix="/api")
 
 COLUMNS = ("id, uid, contact_code, mobile_number, message_status, message_completed_at, "
            "call1_review, call1_at, call2_review, call2_at, call3_review, call3_at, "
-           "final_status, final_completed_at, is_rejected, rejected_at, created_at")
+           "final_status, final_completed_at, is_rejected, rejected_at, created_at, resume_status, resume_received_at")
 DATE_FIELDS = {
     "created": "created_at", "message": "message_completed_at", "call1": "call1_at",
     "call2": "call2_at", "call3": "call3_at", "final": "final_completed_at",
-    "rejected": "rejected_at",
+    "rejected": "rejected_at", "resume": "resume_received_at",
 }
 REVIEW_TYPES = {1: "FIRST", 2: "SECOND", 3: "THIRD"}
 # `is_rejected` overrides the final status while it is set; the fields underneath are kept,
@@ -39,6 +41,16 @@ STAGES = {
     "done2":    "call2_at IS NOT NULL",
     "done3":    "call3_at IS NOT NULL",
 }
+RESUME_FILTERS = {"pending": "resume_status = 'PENDING'", "done": "resume_status = 'DONE'"}
+SORTS = {
+    "newest": "created_at DESC, id DESC",
+    "oldest": "created_at ASC, id ASC",
+    "resume_newest": "resume_received_at DESC NULLS LAST, sort_order ASC, id ASC",
+    "resume_oldest": "resume_received_at ASC NULLS LAST, sort_order ASC, id ASC",
+    "resume_pending": "resume_status DESC, sort_order ASC, id ASC",      # 'PENDING' sorts after 'DONE'
+    "resume_done": "resume_status ASC, sort_order ASC, id ASC",
+}
+MAX_TITLE, MAX_TEMPLATE = 80, 2000
 MESSAGE_VIA = {"copy": "Number copied", "whatsapp": "WhatsApp opened"}      # shown in the history
 UID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # Crockford base32 (no I, L, O, U)
 MAX_REVIEW = 1000
@@ -71,10 +83,14 @@ def _serialize(r):
         "final_done": r["final_status"] == "DONE", "final_at": dt_out(r["final_completed_at"]),
         "rejected": r["is_rejected"], "rejected_at": dt_out(r["rejected_at"]),
         "created_at": dt_out(r["created_at"]),
+        "resume_done": r["resume_status"] == "DONE", "resume_at": dt_out(r["resume_received_at"]),
     }
 
 
 def _stats(user_id):
+    today = datetime.now(current_app.config["TIME_ZONE"]).date()
+    month = today.replace(day=1)
+    day, next_day = day_range(today, today)
     return db.query(
         f"""SELECT * FROM
               (SELECT COUNT(*) AS total,
@@ -83,12 +99,17 @@ def _stats(user_id):
                       COUNT(*) FILTER (WHERE {FINAL_FILTERS["done"]}) AS final,
                       COUNT(*) FILTER (WHERE is_rejected) AS rejected,
                       COUNT(*) FILTER (WHERE {STAGES["message"]}) AS to_message,
-                      COUNT(*) FILTER (WHERE {STAGES["followup"]}) AS followups
+                      COUNT(*) FILTER (WHERE {STAGES["followup"]}) AS followups,
+                      COUNT(*) FILTER (WHERE resume_status = 'DONE') AS resume_done,
+                      COUNT(*) FILTER (WHERE resume_status = 'PENDING') AS resume_pending,
+                      COUNT(*) FILTER (WHERE resume_received_at >= %s AND resume_received_at < %s) AS resume_today,
+                      COUNT(*) FILTER (WHERE resume_received_at >= %s AND resume_received_at < %s) AS resume_month
                FROM contacts WHERE user_id = %s) c,
               (SELECT COUNT(*) FILTER (WHERE review_type = 'FIRST') AS call1,
                       COUNT(*) FILTER (WHERE review_type = 'SECOND') AS call2,
                       COUNT(*) FILTER (WHERE review_type = 'THIRD') AS call3
-               FROM call_reviews WHERE user_id = %s) r""", (user_id, user_id), one=True)
+               FROM call_reviews WHERE user_id = %s) r""",
+        (day, next_day, month.strftime("%Y-%m-%d 00:00:00"), next_day, user_id, user_id), one=True)
 
 
 def _get_contact(user_id, cid):
@@ -139,6 +160,8 @@ def list_contacts():
     if a.get("msg") in ("done", "undone"):
         where.append("message_status = %s")
         params.append(a["msg"].upper())
+    if a.get("resume") in RESUME_FILTERS:
+        where.append(RESUME_FILTERS[a["resume"]])
     if a.get("final") in FINAL_FILTERS:
         where.append(FINAL_FILTERS[a["final"]])
     if a.get("stage") in STAGES:
@@ -147,7 +170,10 @@ def list_contacts():
     summary = None
     start = parse_day(a.get("from"))
     if start:
-        lo, hi = day_range(start, parse_day(a.get("to")))
+        end = parse_day(a.get("to"))
+        if end and end < start:
+            return _err("The end date is before the start date.")
+        lo, hi = day_range(start, end)
         field = a.get("field", "any")
         if field in DATE_FIELDS:
             where.append(f"({DATE_FIELDS[field]} >= %s AND {DATE_FIELDS[field]} < %s)")
@@ -162,10 +188,7 @@ def list_contacts():
                 for k, c in DATE_FIELDS.items()) + " FROM contact_overview WHERE user_id = %s",
             [lo, hi] * len(DATE_FIELDS) + [uid], one=True)
 
-    order = {
-        "newest": "created_at DESC, id DESC",
-        "oldest": "created_at ASC, id ASC",
-    }.get(a.get("sort"), "sort_order ASC, id ASC")
+    order = SORTS.get(a.get("sort"), "sort_order ASC, id ASC")
 
     per_page = min(max(a.get("per_page", 50, type=int), 10), 200)
     page = max(a.get("page", 1, type=int), 1)
@@ -267,8 +290,38 @@ def set_message(cid):
                       "WHERE id = %s AND user_id = %s AND message_status <> %s",
                       (status, at if done else None, now_str(), cid, uid, status)):
             _log(uid, cid, "message_done" if done else "message_undone",
-                 MESSAGE_VIA.get(str(body.get("via"))) if done
+                 _via(body) if done
                  else f"was done {dt_out(c['message_completed_at']) or ''}".strip(), at)
+    return _mutation_response(uid, cid)
+
+
+def _via(body):
+    """History detail for a message marked done: how it was done, and with which saved message."""
+    via = MESSAGE_VIA.get(str(body.get("via")))
+    title = body.get("template")
+    if via and isinstance(title, str) and clean_text(title):
+        via += f": {clean_text(title)[:MAX_TITLE]}"
+    return via
+
+
+@bp.post("/contacts/<int:cid>/resume")
+@login_required
+def set_resume(cid):
+    uid = current_user()["id"]
+    if not _get_contact(uid, cid):
+        return _err("Contact not found.", 404)
+    body = _body()
+    done = body.get("done")
+    if not isinstance(done, bool):
+        return _err("Invalid resume status.")
+    at = parse_client_dt(body.get("at")) or now_str()
+    status = "DONE" if done else "PENDING"
+    with db.transaction():
+        # Only a real change is saved and logged, so a repeated click keeps the first time.
+        if db.execute("UPDATE contacts SET resume_status = %s, resume_received_at = %s, updated_at = %s "
+                      "WHERE id = %s AND user_id = %s AND resume_status <> %s",
+                      (status, at if done else None, now_str(), cid, uid, status)):
+            _log(uid, cid, "resume_done" if done else "resume_pending", None, at)
     return _mutation_response(uid, cid)
 
 
@@ -375,3 +428,95 @@ def shuffle():
             "  SELECT id, ROW_NUMBER() OVER (ORDER BY random()) AS rn FROM contacts WHERE user_id = %s"
             ") AS t WHERE contacts.id = t.id AND contacts.user_id = %s", (uid, uid))
     return jsonify(ok=True)
+
+
+# --------------------------------------------------------------------------- default WhatsApp messages
+TEMPLATE_COLUMNS = "id, title, message_content, is_active, created_at, updated_at"
+
+
+def _template_out(r):
+    return {"id": r["id"], "title": r["title"], "content": r["message_content"], "active": r["is_active"],
+            "created_at": dt_out(r["created_at"]), "updated_at": dt_out(r["updated_at"])}
+
+
+def _templates(uid):
+    rows = db.query(f"SELECT {TEMPLATE_COLUMNS} FROM message_templates WHERE user_id = %s "
+                    "ORDER BY created_at, id", (uid,))
+    return [_template_out(r) for r in rows]
+
+
+def _template_fields(body, partial=False):
+    """Validated column values from the request, or an error message."""
+    out = {}
+    for key, column, limit, name in (("title", "title", MAX_TITLE, "title"),
+                                     ("content", "message_content", MAX_TEMPLATE, "message")):
+        if key not in body and partial:
+            continue
+        value = body.get(key)
+        value = clean_text(value) if isinstance(value, str) else ""
+        if not value:
+            return None, f"Enter a {name}."
+        if len(value) > limit:
+            return None, f"The {name} can be at most {limit:,} characters."
+        out[column] = value
+    if "active" in body:
+        if not isinstance(body["active"], bool):
+            return None, "Invalid input."
+        out["is_active"] = body["active"]
+    if not out:
+        return None, "Nothing to change."
+    return out, None
+
+
+@bp.get("/templates")
+@login_required
+def list_templates():
+    return jsonify(items=_templates(current_user()["id"]))
+
+
+@bp.post("/templates")
+@login_required
+def create_template():
+    uid = current_user()["id"]
+    fields, error = _template_fields(_body())
+    if error:
+        return _err(error)
+    now = now_str()
+    try:
+        with db.transaction():
+            db.execute("INSERT INTO message_templates (user_id, title, message_content, is_active, created_at, updated_at) "
+                       "VALUES (%s, %s, %s, %s, %s, %s)",
+                       (uid, fields["title"], fields["message_content"], fields.get("is_active", True), now, now))
+    except db.UniqueViolation:
+        return _err("You already have a message with this title.")
+    return jsonify(items=_templates(uid)), 201
+
+
+@bp.put("/templates/<int:tid>")
+@login_required
+def update_template(tid):
+    uid = current_user()["id"]
+    fields, error = _template_fields(_body(), partial=True)
+    if error:
+        return _err(error)
+    sets = ", ".join(f"{column} = %s" for column in fields)     # column names come from the code above
+    try:
+        with db.transaction():
+            changed = db.execute(f"UPDATE message_templates SET {sets}, updated_at = %s WHERE id = %s AND user_id = %s",
+                                 [*fields.values(), now_str(), tid, uid])
+    except db.UniqueViolation:
+        return _err("You already have a message with this title.")
+    if not changed:
+        return _err("Message not found.", 404)
+    return jsonify(items=_templates(uid))
+
+
+@bp.delete("/templates/<int:tid>")
+@login_required
+def delete_template(tid):
+    uid = current_user()["id"]
+    with db.transaction():
+        changed = db.execute("DELETE FROM message_templates WHERE id = %s AND user_id = %s", (tid, uid))
+    if not changed:
+        return _err("Message not found.", 404)
+    return jsonify(items=_templates(uid))
